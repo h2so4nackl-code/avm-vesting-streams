@@ -102,7 +102,7 @@ def run(sdk,output):
             for pair in recipients:
                 owners=[]
                 for address in pair:
-                    r=stand.call(address,'stream.receiver.status');owners.append(roles[r['raw_state'][:64]])
+                    r=stand.call(address,'stream.receiver.status',identity='developer');owners.append(roles[r['raw_state'][:64]])
                 receiver_owners.append(owners)
             owner_key=identities['package_owner'];owner_role=roles[owner_key]
             keys=[identities['developer'],identities['package_owner'],identities['user']]
@@ -145,7 +145,7 @@ def run(sdk,output):
             for i,pair in enumerate(recipients):
                 actual.append([])
                 for k,address in enumerate(pair):
-                    r=stand.call(address,'stream.receiver.status');b=bytes.fromhex(r['raw_state']);o=104+i*32;actual[i].append(int.from_bytes(b[o+8:o+24],'little'))
+                    r=stand.call(address,'stream.receiver.status',identity='developer');b=bytes.fromhex(r['raw_state']);o=104+i*32;actual[i].append(int.from_bytes(b[o+8:o+24],'little'))
             assert actual==[[400,600],[400,200],[300,0]],actual
             inspect=stand.command('inspect');replay=stand.command('replay');events=stand.command('events')
             assert inspect['queue']['message_count']==0 and replay['status']=='ok'
@@ -154,6 +154,12 @@ def run(sdk,output):
             output.write_text(json.dumps(payload,indent=2)+'\n');print('Actual AVM vesting/refund/retry journey: PASS')
         except Exception:
             output.write_text(json.dumps(dict(status='FAIL',journal=stand.log),indent=2)+'\n');raise
+# SDK067_CLI_WALLET_ROUTE
+if __name__ == "__main__":
+    from sdk067_wallet_journey import run as _sdk067_run
+    _legacy_business_run = run
+    def run(sdk, output): return _sdk067_run(sdk, ROOT, "vesting", output)
+
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--sdk',type=Path,required=True);p.add_argument('--output',type=Path,default=ROOT/'evidence/avm-e2e.json');a=p.parse_args();run(a.sdk.resolve(),a.output.resolve())
 

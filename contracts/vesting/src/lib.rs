@@ -14,7 +14,7 @@ impl Contract for Vesting {
     }
 }
 fn zero_value(input: &MessageInput<'_>) -> ResultCode<()> {
-    if input.message.value_main() != 0 || !input.message.extra().is_empty() {
+    if !input.message.extra().is_empty() {
         Err(E_VALUE)
     } else {
         Ok(())
@@ -57,8 +57,7 @@ fn process(input: MessageInput<'_>) -> ResultCode<MessageOutput> {
     let body = input.message.body();
     if method == ids::TOPUP {
         no_body(body)?;
-        if input.message.value_main() != 0
-            || input.message.extra().is_empty()
+        if input.message.extra().is_empty()
             || input
                 .message
                 .extra()
@@ -78,10 +77,10 @@ fn process(input: MessageInput<'_>) -> ResultCode<MessageOutput> {
             return Err(E_PHASE);
         }
         let total = s.config.total()?;
-        if input.message.value_main() != total || !input.message.extra().is_empty() {
+        if principal(input.message.extra()) != total || input.message.extra().iter().any(|c| c.currency_id != PRINCIPAL_ECC) {
             return Err(E_VALUE);
         }
-        if input.balance_main < total {
+        if principal(input.extra) < total {
             return Err(E_BALANCE);
         }
         s.funded = true;
@@ -143,7 +142,7 @@ fn process(input: MessageInput<'_>) -> ResultCode<MessageOutput> {
     if amount == 0 {
         return Err(E_EMPTY);
     }
-    if input.balance_main < s.held()?
+    if principal(input.extra) < s.held()?
         || !input
             .extra
             .iter()
@@ -169,9 +168,8 @@ fn process(input: MessageInput<'_>) -> ResultCode<MessageOutput> {
     out.outbound_intents.push(OutboundIntent {
         input_index: 0,
         destination,
-        value_main: amount,
-        fuel_fee_shells: fuel,
-        extra: vec![],
+                fuel_fee_shells: fuel,
+        extra: vec![avm_contract_sdk::CurrencyAmount { currency_id: PRINCIPAL_ECC, amount }],
         method_id: ids::RECEIVE,
         body: payment_body(i as u8, kind as u8, nonce, amount),
     });
@@ -189,7 +187,9 @@ fn callback(input: MessageInput<'_>, mut s: State) -> ResultCode<MessageOutput> 
     if msg.method_id != ids::CALLBACK
         || !msg.is_callback()
         || msg.has_callback_request()
-        || !msg.extra.is_empty()
+        // SDK067 returns unused paid-route reserve as ordinary SHELL in the
+        // callback. It is a fee refund, never vesting principal.
+        || msg.extra.iter().any(|c| c.currency_id != PRINCIPAL_ECC && c.currency_id != 2)
     {
         return Err(E_CALLBACK);
     }
@@ -219,7 +219,7 @@ fn callback(input: MessageInput<'_>, mut s: State) -> ResultCode<MessageOutput> 
         return Err(E_CALLBACK);
     }
     if header.status_code == 0 {
-        if msg.value_main != 0
+        if msg.extra.iter().any(|c| c.currency_id != 2)
             || read_payment(msg.body).map_err(|_| E_CALLBACK)?
                 != (i, kind, lane.nonce, lane.pending)
         {
@@ -231,7 +231,7 @@ fn callback(input: MessageInput<'_>, mut s: State) -> ResultCode<MessageOutput> 
         } else {
             p.refunded = p.refunded.checked_add(lane.pending).ok_or(E_OVERFLOW)?
         }
-    } else if msg.value_main != lane.pending || !msg.body.is_empty() {
+    } else if principal(msg.extra) != lane.pending || !msg.body.is_empty() {
         return Err(E_CALLBACK);
     }
     s.progress[i].lanes[kind] = Lane {
@@ -306,4 +306,23 @@ fn finish(
     Ok(out)
 }
 #[cfg(target_arch = "wasm32")]
-avm_contract_sdk::export_message_contract!(Vesting, arena_bytes = 262_144);
+avm_contract_sdk::export_message_contract!(NetworkVesting, arena_bytes = 262_144);
+
+/// Explicit principal (NACKL ECC1); SHELL ECC2 is reserved for fuel.
+pub const PRINCIPAL_ECC: u32 = 1;
+pub fn principal(extra: avm_contract_sdk::CurrencyAmounts<'_>) -> u128 {
+    extra.iter().find(|c| c.currency_id == PRINCIPAL_ECC).map_or(0, |c| c.amount)
+}
+
+/// Immutable wallet bindings for a fresh deployment; core rules are unchanged.
+pub type NetworkVesting = avm_wallet_gateway::Gateway<Vesting,true,NetworkWalletPolicy>;
+
+/// Verified key delegation adds only identities recognized by application state.
+pub struct NetworkWalletPolicy;
+impl avm_wallet_gateway::WalletPolicy for NetworkWalletPolicy {
+    const ENABLED:bool=true;
+    fn has_role(state:&[u8],key:&[u8;32])->bool {
+        State::decode(state).is_ok_and(|s| s.config.owner==*key || s.config.streams[..usize::from(s.config.count)].iter().any(|v|v.key==*key))
+    }
+    fn transient(method:u64)->bool { method==ids::TOPUP }
+}

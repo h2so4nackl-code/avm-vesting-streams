@@ -1,3 +1,5 @@
+> SDK 0.6.7 migration: see [MIGRATION-SDK067.md](MIGRATION-SDK067.md) for current build, wallet routing and qualification limits.
+
 # AVM Vesting Streams
 
 A Rust AVM reference application for scheduled grants, contributor payments, and

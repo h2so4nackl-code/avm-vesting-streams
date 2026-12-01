@@ -312,17 +312,17 @@ fn nothing_is_claimable_before_cliff() {
     for t in [99, 100, 129] {
         fails(v.claim(0, t), E_EMPTY)
     }
-    assert_eq!(v.claim(0, 130).outbound_intents[0].value_main, 300)
+    assert_eq!(v.claim(0, 130).outbound_intents[0].extra.iter().find(|c| c.currency_id == 1).map_or(0, |c| c.amount), 300)
 }
 #[test]
 fn repeated_claims_pay_only_new_accrual() {
     let mut v = Book::funded();
-    assert_eq!(v.claim(0, 130).outbound_intents[0].value_main, 300);
+    assert_eq!(v.claim(0, 130).outbound_intents[0].extra.iter().find(|c| c.currency_id == 1).map_or(0, |c| c.amount), 300);
     assert_eq!(v.settle(0, 0, true).status_code, 0);
     fails(v.claim(0, 130), E_EMPTY);
-    assert_eq!(v.claim(0, 175).outbound_intents[0].value_main, 450);
+    assert_eq!(v.claim(0, 175).outbound_intents[0].extra.iter().find(|c| c.currency_id == 1).map_or(0, |c| c.amount), 450);
     assert_eq!(v.settle(0, 0, true).status_code, 0);
-    assert_eq!(v.claim(0, 200).outbound_intents[0].value_main, 250);
+    assert_eq!(v.claim(0, 200).outbound_intents[0].extra.iter().find(|c| c.currency_id == 1).map_or(0, |c| c.amount), 250);
     assert_eq!(v.settle(0, 0, true).status_code, 0);
     assert_eq!(v.snapshot().progress[0].claimed, 1000)
 }
@@ -330,20 +330,20 @@ fn repeated_claims_pay_only_new_accrual() {
 fn step_does_not_release_fractional_interval() {
     let mut v = Book::funded();
     fails(v.claim(1, 129), E_EMPTY);
-    assert_eq!(v.claim(1, 130).outbound_intents[0].value_main, 210);
+    assert_eq!(v.claim(1, 130).outbound_intents[0].extra.iter().find(|c| c.currency_id == 1).map_or(0, |c| c.amount), 210);
     v.settle(1, 0, true);
     fails(v.claim(1, 159), E_EMPTY);
-    assert_eq!(v.claim(1, 160).outbound_intents[0].value_main, 210)
+    assert_eq!(v.claim(1, 160).outbound_intents[0].extra.iter().find(|c| c.currency_id == 1).map_or(0, |c| c.amount), 210)
 }
 #[test]
 fn cancellation_freezes_earned_rights() {
     let mut v = Book::funded();
     assert_eq!(v.cancel(0, 150).status_code, 0);
     assert_eq!(v.snapshot().progress[0].cap, 500);
-    assert_eq!(v.claim(0, 1000).outbound_intents[0].value_main, 500);
+    assert_eq!(v.claim(0, 1000).outbound_intents[0].extra.iter().find(|c| c.currency_id == 1).map_or(0, |c| c.amount), 500);
     v.settle(0, 0, true);
     fails(v.claim(0, 2000), E_EMPTY);
-    assert_eq!(v.refund(0, 2000).outbound_intents[0].value_main, 500);
+    assert_eq!(v.refund(0, 2000).outbound_intents[0].extra.iter().find(|c| c.currency_id == 1).map_or(0, |c| c.amount), 500);
     v.settle(0, 1, true);
     assert_eq!(
         (
@@ -358,7 +358,7 @@ fn cancellation_before_cliff_returns_everything() {
     let mut v = Book::funded();
     assert_eq!(v.cancel(0, 129).status_code, 0);
     fails(v.claim(0, 200), E_EMPTY);
-    assert_eq!(v.refund(0, 200).outbound_intents[0].value_main, 1000)
+    assert_eq!(v.refund(0, 200).outbound_intents[0].extra.iter().find(|c| c.currency_id == 1).map_or(0, |c| c.amount), 1000)
 }
 #[test]
 fn cancellation_is_owner_only_and_once() {
@@ -385,7 +385,7 @@ fn owner_cannot_refund_active_or_earned_balance() {
     v.refund(0, 150);
     v.settle(0, 1, true);
     fails(v.refund(0, 160), E_EMPTY);
-    assert_eq!(v.claim(0, 160).outbound_intents[0].value_main, 500)
+    assert_eq!(v.claim(0, 160).outbound_intents[0].extra.iter().find(|c| c.currency_id == 1).map_or(0, |c| c.amount), 500)
 }
 #[test]
 fn cancel_while_beneficiary_payment_pending_preserves_it() {
@@ -393,10 +393,10 @@ fn cancel_while_beneficiary_payment_pending_preserves_it() {
     v.claim(0, 150);
     v.cancel(0, 160);
     assert_eq!(v.snapshot().progress[0].cap, 600);
-    assert_eq!(v.refund(0, 160).outbound_intents[0].value_main, 400);
+    assert_eq!(v.refund(0, 160).outbound_intents[0].extra.iter().find(|c| c.currency_id == 1).map_or(0, |c| c.amount), 400);
     v.settle(0, 1, true);
     v.settle(0, 0, true);
-    assert_eq!(v.claim(0, 160).outbound_intents[0].value_main, 100)
+    assert_eq!(v.claim(0, 160).outbound_intents[0].extra.iter().find(|c| c.currency_id == 1).map_or(0, |c| c.amount), 100)
 }
 #[test]
 fn both_lanes_are_independent_and_each_blocks_duplicate_dispatch() {
@@ -424,7 +424,7 @@ fn observed_time_never_regresses() {
     v.call(STRANGER, ids::STATUS, vec![], 0, 160);
     v.cancel(0, 140);
     assert_eq!(v.snapshot().progress[0].cutoff, 160);
-    assert_eq!(v.claim(0, 130).outbound_intents[0].value_main, 600)
+    assert_eq!(v.claim(0, 130).outbound_intents[0].extra.iter().find(|c| c.currency_id == 1).map_or(0, |c| c.amount), 600)
 }
 #[test]
 fn success_settles_once_and_replay_has_no_effect() {
@@ -457,9 +457,9 @@ fn failed_refund_restores_only_unvested_right() {
     v.cancel(0, 150);
     v.refund(0, 150);
     v.settle(0, 1, false);
-    assert_eq!(v.refund(0, 200).outbound_intents[0].value_main, 500);
+    assert_eq!(v.refund(0, 200).outbound_intents[0].extra.iter().find(|c| c.currency_id == 1).map_or(0, |c| c.amount), 500);
     v.settle(0, 1, true);
-    assert_eq!(v.claim(0, 200).outbound_intents[0].value_main, 500)
+    assert_eq!(v.claim(0, 200).outbound_intents[0].extra.iter().find(|c| c.currency_id == 1).map_or(0, |c| c.amount), 500)
 }
 #[test]
 fn failure_requires_exact_principal_and_empty_body() {
@@ -494,13 +494,14 @@ fn callback_source_handler_and_extras_are_authenticated() {
     let mut v = Book::funded();
     v.claim(0, 150);
     let s = v.receipt(0, 0, true);
-    for t in 0..4 {
+    for t in 0..5 {
         let mut s = s.clone();
         match t {
             0 => s.source = Some(address(99)),
             1 => s.method = ids::STATUS,
-            2 => s.extra = vec![(2, 1)],
-            _ => s.request = true,
+            2 => s.extra = vec![(7, 1)], // foreign asset, not the SDK's SHELL fee refund
+            3 => s.request = true,
+            _ => { let mut source=s.source.unwrap();source.dapp_id[0]^=1;s.source=Some(source); },
         };
         if t == 3 {
             assert!(avm_contract_sdk::decode_message_input(&frame(&v.state, &s)).is_err())
@@ -508,6 +509,26 @@ fn callback_source_handler_and_extras_are_authenticated() {
             fails(invoke::<Vesting>(&v.state, &s), E_CALLBACK)
         }
     }
+}
+#[test]
+fn sdk_unused_shell_refunds_never_become_vesting_principal() {
+    let mut v=Book::funded();
+    v.claim(0,150);
+    let mut failed=v.receipt(0,0,false);
+    failed.extra=vec![(2,777)];
+    let output=invoke::<Vesting>(&v.state,&failed);
+    assert_eq!(output.status_code,0);
+    v.accept(&output);
+    assert_eq!(v.snapshot().progress[0].claimed,0);
+    assert_eq!(v.snapshot().progress[0].lanes[0].pending,0);
+    v.claim(0,150);
+    let mut success=v.receipt(0,0,true);
+    success.extra=vec![(2,999)];
+    let output=invoke::<Vesting>(&v.state,&success);
+    assert_eq!(output.status_code,0);
+    v.accept(&output);
+    assert_eq!(v.snapshot().progress[0].claimed,500);
+    assert_eq!(v.snapshot().progress[0].refunded,0);
 }
 #[test]
 fn stale_hash_and_creation_time_cannot_settle_new_attempt() {

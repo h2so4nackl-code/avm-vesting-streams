@@ -37,7 +37,6 @@ fn initialize(input: MessageInput<'_>) -> ResultCode<MessageOutput> {
         || body[0] > 1
         || body[1] >= 8
         || !input.state.is_empty()
-        || input.message.value_main() != 0
         || !input.message.extra().is_empty()
     {
         return Err(E_RECEIVER_ARGS);
@@ -57,7 +56,7 @@ fn process(input: MessageInput<'_>) -> ResultCode<MessageOutput> {
         let Caller::External(actor) = input.caller else {
             return Err(E_RECEIVER_AUTH);
         };
-        if input.message.value_main() != 0 || !input.message.extra().is_empty() {
+        if !input.message.extra().is_empty() {
             return Err(E_RECEIVER_ARGS);
         }
         let mut next = b.to_vec();
@@ -106,8 +105,8 @@ fn process(input: MessageInput<'_>) -> ResultCode<MessageOutput> {
     let (index, kind, nonce, amount) = read_payment(body)?;
     if index != usize::from(b[98])
         || kind != usize::from(b[97])
-        || amount != msg.value_main
-        || !msg.extra.is_empty()
+        || amount != principal(msg.extra)
+        || msg.extra.iter().any(|c| c.currency_id != PRINCIPAL_ECC)
     {
         return Err(E_RECEIVER_ARGS);
     }
@@ -134,4 +133,12 @@ fn process(input: MessageInput<'_>) -> ResultCode<MessageOutput> {
     Ok(out)
 }
 #[cfg(target_arch = "wasm32")]
-avm_contract_sdk::export_message_contract!(Receiver, arena_bytes = 262_144);
+avm_contract_sdk::export_message_contract!(NetworkReceiver, arena_bytes = 262_144);
+
+/// Explicit principal (NACKL ECC1); SHELL ECC2 is reserved for fuel.
+pub const PRINCIPAL_ECC: u32 = 1;
+pub fn principal(extra: avm_contract_sdk::CurrencyAmounts<'_>) -> u128 {
+    extra.iter().find(|c| c.currency_id == PRINCIPAL_ECC).map_or(0, |c| c.amount)
+}
+
+pub type NetworkReceiver = avm_wallet_gateway::Gateway<Receiver,false>;

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "contracts/vesting", "contracts/receiver", "tests", "vendor/avm-contract-sdk"]
+members = ["support/wallet-gateway", "core", "contracts/vesting", "contracts/receiver", "tests", "vendor/avm-contract-sdk"]
 default-members = ["contracts/vesting"]
 
 [workspace.package]

@@ -1,6 +1,7 @@
 [descriptor]
+owner_key_offset = 8
 execution_mode = "message_isolated"
-state_schema_id = "b93e7385d6aef6dca740eeee4bada29c81bc3f8f2acb81bb3e6ac96f1083c394"
+state_schema_id = "2996699400f5731dae2165b722d49bd086036d27335946a53a1c205dbf10d00a"
 
 [abi]
 state_root_type_id = 1
@@ -9,7 +10,7 @@ state_root_type_id = 1
 id = 1
 name = "state"
 kind = "fixed_bytes"
-len = 3272
+len = 9464
 
 [[abi.types]]
 id = 2
@@ -47,7 +48,7 @@ kind = "u64"
 
 [[abi.methods]]
 name = "stream.vesting.deploy"
-input_type_id = 2
+input_type_id = 10
 
 [[abi.methods]]
 name = "stream.vesting.fund"
@@ -512,3 +513,69 @@ message = "insufficient balance"
 status_code = 4010
 name = "irrevocable"
 message = "irrevocable"
+
+[build]
+stack_bytes=32768
+arena_bytes=262144
+max_memory_bytes=524288
+
+[[abi.types]]
+id = 10
+kind = "bytes"
+name = "wallet_bound_constructor"
+
+[[abi.types]]
+id = 11
+kind="bytes"
+name="wallet_setup_args"
+
+[[abi.methods]]
+name="wallet.gateway.initialize"
+input_type_id=11
+
+[[abi.methods]]
+name="wallet.gateway.deploy_child"
+input_type_id=11
+
+[[abi.methods]]
+name="wallet.send"
+input_type_id=11
+
+[[abi.methods]]
+name="wallet.receive"
+
+[[abi.methods]]
+name="wallet.callback"
+
+[[abi.types]]
+id=12
+kind="bytes"
+name="wallet_returned_currencies"
+
+[[abi.types]]
+id=13
+kind="u64"
+name="wallet_execution_status"
+
+[[abi.events]]
+name="wallet.callback"
+
+[[abi.events.fields]]
+id=1
+type_id=12
+name="extra"
+
+[[abi.events.fields]]
+id=2
+type_id=13
+name="status_code"
+
+# SDK067_DYNAMIC_WALLETS_V2: 64 full wallet identities; header 6192 bytes.
+[[abi.methods]]
+name="wallet.gateway.register"
+input_type_id=11
+
+[[abi.errors]]
+status_code=6700
+name="invalid_wallet_route"
+message="invalid setup, identity delegation or wallet route"

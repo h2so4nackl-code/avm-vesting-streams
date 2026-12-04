@@ -8,25 +8,32 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install pinned Rust
+      - name: Install pinned Rust and Python dependency
         run: |
-          rustup toolchain install 1.93.0 --profile minimal --component rustfmt --component clippy
-          rustup target add wasm32-unknown-unknown --toolchain 1.93.0
+          rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy --target wasm32-unknown-unknown
+          python3 -m venv "$RUNNER_TEMP/avm-venv"
+          "$RUNNER_TEMP/avm-venv/bin/python" -m pip install blake3==1.0.11
+          echo "$RUNNER_TEMP/avm-venv/bin" >> "$GITHUB_PATH"
       - name: Download and verify pinned tools
         run: |
-          bash scripts/install_runtime.sh
-          bash scripts/install_binaryen.sh
-      - name: Check contracts and actual local stand journey
-        run: bash scripts/check.sh
+          bash scripts/install_runtime.sh "$RUNNER_TEMP/avm-tools"
+          bash scripts/install_binaryen.sh "$RUNNER_TEMP/avm-tools"
+      - name: Check contracts and synthetic local stand journey
+        run: |
+          export TMPDIR="$RUNNER_TEMP/avm-tmp"
+          export AVM_EVIDENCE_DIR="$RUNNER_TEMP/avm-evidence"
+          mkdir -p "$TMPDIR"
+          bash scripts/check.sh "$RUNNER_TEMP/avm-tools/avm-sdk-linux-x86_64" \
+            "$RUNNER_TEMP/avm-tools/binaryen-version_133/bin/wasm-opt"
       - name: Upload validation evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: vesting-stream-evidence
-          path: evidence/
+          name: vesting-stream-sdk068-evidence
+          path: ${{ runner.temp }}/avm-evidence/

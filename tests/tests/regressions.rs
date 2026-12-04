@@ -13,15 +13,7 @@ fn python_bigint_oracle_1200_cases() {
     for line in text.lines() {
         let v: Vec<u128> = line.split(',').map(|s| s.parse().unwrap()).collect();
         assert_eq!(
-            vested(
-                v[0],
-                v[1] as u32,
-                v[2] as u32,
-                v[3] as u32,
-                v[4] as u32,
-                v[5] as u32
-            )
-            .unwrap(),
+            vested(v[0], v[1] as u32, v[2] as u32, v[3] as u32, v[4] as u32, v[5] as u32).unwrap(),
             v[6],
             "{line}"
         )
@@ -29,28 +21,15 @@ fn python_bigint_oracle_1200_cases() {
 }
 #[test]
 fn linear_cliff_and_end_boundaries() {
-    for (t, a) in [
-        (99, 0),
-        (100, 0),
-        (129, 0),
-        (130, 300),
-        (199, 990),
-        (200, 1000),
-        (u32::MAX, 1000),
-    ] {
+    for (t, a) in
+        [(99, 0), (100, 0), (129, 0), (130, 300), (199, 990), (200, 1000), (u32::MAX, 1000)]
+    {
         assert_eq!(vested(1000, 100, 130, 200, 0, t), Ok(a))
     }
 }
 #[test]
 fn stepped_release_and_partial_final_interval() {
-    for (t, a) in [
-        (129, 0),
-        (130, 300),
-        (159, 300),
-        (160, 600),
-        (199, 900),
-        (200, 1000),
-    ] {
+    for (t, a) in [(129, 0), (130, 300), (159, 300), (160, 600), (199, 900), (200, 1000)] {
         assert_eq!(vested(1000, 100, 100, 200, 30, t), Ok(a))
     }
 }
@@ -66,7 +45,7 @@ fn full_u128_half_and_last_tick() {
     assert_eq!(vested(m, 1, 1, u32::MAX, 0, u32::MAX), Ok(m))
 }
 #[test]
-fn invalid_schedule_is_rejected() {
+fn schedule_validation_includes_zero_start() {
     for (a, b, c, d, e) in [
         (0, 1, 1, 2, 0),
         (1, 0, 0, 2, 0),
@@ -75,7 +54,8 @@ fn invalid_schedule_is_rejected() {
         (1, 2, 4, 3, 0),
         (1, 2, 2, 3, 2),
     ] {
-        assert_eq!(vested(a, b, c, d, e, 100), Err(E_ARGS))
+        let expected = if (b, c, d) == (0, 0, 2) { Ok(a) } else { Err(E_ARGS) };
+        assert_eq!(vested(a, b, c, d, e, 100), expected)
     }
 }
 #[test]
@@ -115,7 +95,7 @@ fn inactive_rows_and_reserved_bytes_are_canonical() {
     c.streams[7] = c.streams[0];
     assert!(Config::decode(&c.encode()).is_err());
     let mut b = config().encode();
-    for off in [49, 56 + 193] {
+    for off in [113, HEADER_BYTES + 225] {
         b[off] = 1;
         assert!(Config::decode(&b).is_err());
         b[off] = 0
@@ -123,11 +103,12 @@ fn inactive_rows_and_reserved_bytes_are_canonical() {
 }
 #[test]
 fn invalid_identity_and_address_are_rejected() {
-    for field in 0..4 {
+    for field in 0..5 {
         let mut c = config();
         match field {
             0 => c.owner = [0; 32],
-            1 => c.streams[0].key = [0; 32],
+            1 => c.streams[0].wallet = zero_address(),
+            3 => c.owner_wallet = zero_address(),
             2 => c.streams[0].payout = zero_address(),
             _ => c.streams[0].refund = zero_address(),
         };
@@ -136,11 +117,9 @@ fn invalid_identity_and_address_are_rejected() {
 }
 #[test]
 fn all_payment_sources_must_be_distinct() {
-    for source in [
-        config().streams[0].payout,
-        config().streams[0].refund,
-        config().streams[1].payout,
-    ] {
+    for source in
+        [config().streams[0].payout, config().streams[0].refund, config().streams[1].payout]
+    {
         let mut c = config();
         c.streams[1].refund = source;
         assert!(Config::decode(&c.encode()).is_err())
@@ -149,7 +128,7 @@ fn all_payment_sources_must_be_distinct() {
 #[test]
 fn same_beneficiary_can_receive_two_separate_grants() {
     let mut c = config();
-    c.streams[1].key = c.streams[0].key;
+    c.streams[1].wallet = c.streams[0].wallet;
     assert!(Config::decode(&c.encode()).is_ok())
 }
 #[test]
@@ -175,91 +154,135 @@ fn invalid_schedules_in_config_are_rejected() {
 }
 #[test]
 fn deploy_envelope_bounds_are_checked() {
-    let b = envelope(&config().encode());
-    assert_eq!(deploy_data(&b).unwrap(), config().encode());
+    let b = envelope(&init_data(&config()));
+    let s = Spec { deploy: true, body: b.clone(), ..Spec::default() };
+    assert_eq!(deploy_data(input(&frame(&[], &s))).unwrap(), init_data(&config()));
     for n in 0..b.len() {
-        assert!(deploy_data(&b[..n]).is_err())
+        let truncated = Spec { body: b[..n].to_vec(), ..s.clone() };
+        assert!(deploy_data(input(&frame(&[], &truncated))).is_err())
     }
     let mut b = b;
     b.push(0);
-    assert!(deploy_data(&b).is_err())
+    let trailing = Spec { body: b, ..s };
+    assert!(deploy_data(input(&frame(&[], &trailing))).is_err())
 }
 fn init_failure(mut s: Spec, code: u32) {
     s.deploy = true;
     if s.body.is_empty() {
-        s.body = envelope(&config().encode())
+        s.body = envelope(&init_data(&config()))
     }
     let b = frame(&[], &s);
-    fails(
-        <Vesting as avm_contract_sdk::Contract>::init(input(&b)),
-        code,
-    )
+    fails(<Vesting as avm_contract_sdk::Contract>::init(input(&b)), code)
 }
 #[test]
 fn init_requires_configured_owner() {
-    init_failure(
-        Spec {
-            actor: STRANGER,
-            ..Spec::default()
-        },
-        E_AUTH,
-    )
+    init_failure(Spec { actor: STRANGER, ..Spec::default() }, E_AUTH)
+}
+#[test]
+fn init_requires_deploy_owner_id_to_be_the_owner_key() {
+    let body = envelope_for(STRANGER, &init_data(&config()));
+    init_failure(Spec { body, ..Spec::default() }, E_AUTH)
+}
+#[test]
+fn owner_acts_by_owner_key_external_or_from_owner_wallet() {
+    let mut v = Book::funded();
+    assert_eq!(v.call(OWNER, ids::CANCEL, vec![0], 0, 150).status_code, 0);
+    assert_eq!(v.call_from(None, ids::REFUND, vec![0], 0, 150).status_code, 0);
+    for source in [Some(wallet(STRANGER)), Some(wallet(BENEFICIARIES[1]))] {
+        fails(v.call_from(source, ids::CANCEL, vec![1], 0, 150), E_AUTH)
+    }
+}
+#[test]
+fn beneficiary_claims_only_from_its_wallet() {
+    let mut v = Book::funded();
+    let mut s = v.spec(BENEFICIARIES[0], ids::CLAIM, vec![0], 0, 150);
+    s.source = None;
+    for actor in [BENEFICIARIES[0], OWNER] {
+        fails(invoke::<Vesting>(&v.state, &Spec { actor, ..s.clone() }), E_AUTH)
+    }
+    // The same account id in another DApp is a different wallet.
+    s.source = Some(avm_contract_sdk::AccountAddress {
+        dapp_id: [0x22; 32],
+        account_id: BENEFICIARIES[0],
+    });
+    fails(invoke::<Vesting>(&v.state, &s), E_AUTH);
+    assert_outbound_principal(v.claim(0, 150), 500)
 }
 #[test]
 fn init_refuses_attached_principal_and_extras() {
-    for s in [
-        Spec {
-            value: 1,
-            ..Spec::default()
-        },
-        Spec {
-            extra: vec![(2, 1)],
-            ..Spec::default()
-        },
-    ] {
+    for s in [Spec { value: 1, ..Spec::default() }, Spec { extra: vec![(2, 1)], ..Spec::default() }]
+    {
         init_failure(s, E_VALUE)
     }
 }
 #[test]
-fn init_refuses_past_start_and_repeat() {
-    init_failure(
-        Spec {
-            time: 100,
-            ..Spec::default()
-        },
-        E_ARGS,
-    );
-    let v = Book::new();
-    let s = Spec {
+fn init_accepts_any_time_and_refuses_repeat() {
+    initialize::<Vesting>(&Spec {
         deploy: true,
-        body: envelope(&config().encode()),
+        body: envelope(&init_data(&config())),
+        time: 100,
         ..Spec::default()
-    };
+    });
+    let v = Book::new();
+    let s = Spec { deploy: true, body: envelope(&init_data(&config())), ..Spec::default() };
     let b = frame(&v.state, &s);
-    fails(
-        <Vesting as avm_contract_sdk::Contract>::init(input(&b)),
-        E_ARGS,
-    )
+    fails(<Vesting as avm_contract_sdk::Contract>::init(input(&b)), E_ARGS)
 }
 #[test]
-fn init_refuses_cross_dapp_and_self_recipient() {
-    for a in [
-        address(1),
-        avm_contract_sdk::AccountAddress {
-            dapp_id: [0x22; 32],
-            account_id: [9; 32],
-        },
-    ] {
-        let mut c = config();
-        c.streams[0].payout = a;
-        init_failure(
-            Spec {
-                body: envelope(&c.encode()),
-                ..Spec::default()
-            },
-            E_ARGS,
-        )
+fn init_refuses_self_duplicate_and_zero_recipients() {
+    let mut own = config();
+    own.streams[0].payout = address(1);
+    let mut duplicate = config();
+    duplicate.streams[0].payout = duplicate.streams[1].refund;
+    let mut zero = config();
+    zero.streams[0].payout.account_id = [0; 32];
+    for data in [init_data(&own), init_data(&duplicate), init_data(&zero)] {
+        init_failure(Spec { body: envelope(&data), ..Spec::default() }, E_ARGS)
     }
+}
+#[test]
+fn init_preserves_a_full_cross_dapp_recipient() {
+    let mut c = config();
+    c.streams[0].payout =
+        avm_contract_sdk::AccountAddress { dapp_id: [9; 32], account_id: [9; 32] };
+    let spec = Spec { deploy: true, body: envelope(&c.encode()), ..Spec::default() };
+    assert_eq!(State::decode(&initialize::<Vesting>(&spec)).unwrap().config, c);
+}
+#[test]
+fn init_accepts_a_deploy_from_the_owner_wallet_only() {
+    // Inside the application's DApp the owner wallet deploys the vesting account.
+    let s = Spec {
+        deploy: true,
+        source: Some(wallet(OWNER)),
+        body: envelope(&init_data(&config())),
+        ..Spec::default()
+    };
+    assert_eq!(State::decode(&initialize::<Vesting>(&s)).unwrap().config, config());
+    for source in [wallet(STRANGER), wallet(BENEFICIARIES[0])] {
+        init_failure(Spec { source: Some(source), ..s.clone() }, E_AUTH)
+    }
+    init_failure(Spec { body: envelope_for(STRANGER, &init_data(&config())), ..s }, E_AUTH)
+}
+#[test]
+fn publication_deploy_places_recipients_in_its_own_dapp() {
+    // A publication deploy creates a DApp whose id is the account's own id.
+    let first = avm_contract_sdk::AccountAddress { dapp_id: [0x44; 32], account_id: [0x44; 32] };
+    let s = Spec {
+        deploy: true,
+        destination: first,
+        body: envelope(&init_data(&config())),
+        ..Spec::default()
+    };
+    let placed = State::decode(&initialize::<Vesting>(&s)).unwrap().config;
+    for (stream, named) in placed.streams.iter().zip(config().streams).take(3) {
+        for (a, id) in [(stream.payout, named.payout), (stream.refund, named.refund)] {
+            assert_eq!((a.dapp_id, a.account_id), (first.dapp_id, id.account_id));
+        }
+    }
+    // The same checks apply: its own account id is refused.
+    let mut c = config();
+    c.streams[0].payout = first;
+    init_failure(Spec { body: envelope(&init_data(&c)), ..s }, E_ARGS)
 }
 #[test]
 fn funding_is_exact_and_once() {
@@ -271,21 +294,16 @@ fn funding_is_exact_and_once() {
     fails(v.call(OWNER, ids::FUND, vec![], 2000, 12), E_PHASE)
 }
 #[test]
-fn funding_requires_owner_and_time_before_first_start() {
+fn funding_requires_owner_at_every_elapsed_time() {
     let mut v = Book::new();
     fails(v.call(STRANGER, ids::FUND, vec![], 2000, 11), E_AUTH);
-    fails(v.call(OWNER, ids::FUND, vec![], 2000, 100), E_PHASE)
+    assert_eq!(v.call(OWNER, ids::FUND, vec![], 2000, 100).status_code, 0)
 }
 #[test]
 fn funding_refuses_extras_and_insolvent_input() {
     let mut v = Book::new();
     for extras in [vec![(2, 1)], vec![(7, 1)]] {
-        let s = Spec {
-            method: ids::FUND,
-            value: 2000,
-            extra: extras,
-            ..Spec::default()
-        };
+        let s = Spec { method: ids::FUND, value: 2000, extra: extras, ..Spec::default() };
         fails(invoke::<Vesting>(&v.state, &s), E_VALUE)
     }
     let mut s = v.spec(OWNER, ids::FUND, vec![], 2000, 11);
@@ -312,17 +330,17 @@ fn nothing_is_claimable_before_cliff() {
     for t in [99, 100, 129] {
         fails(v.claim(0, t), E_EMPTY)
     }
-    assert_eq!(v.claim(0, 130).outbound_intents[0].value_main, 300)
+    assert_outbound_principal(v.claim(0, 130), 300)
 }
 #[test]
 fn repeated_claims_pay_only_new_accrual() {
     let mut v = Book::funded();
-    assert_eq!(v.claim(0, 130).outbound_intents[0].value_main, 300);
+    assert_outbound_principal(v.claim(0, 130), 300);
     assert_eq!(v.settle(0, 0, true).status_code, 0);
     fails(v.claim(0, 130), E_EMPTY);
-    assert_eq!(v.claim(0, 175).outbound_intents[0].value_main, 450);
+    assert_outbound_principal(v.claim(0, 175), 450);
     assert_eq!(v.settle(0, 0, true).status_code, 0);
-    assert_eq!(v.claim(0, 200).outbound_intents[0].value_main, 250);
+    assert_outbound_principal(v.claim(0, 200), 250);
     assert_eq!(v.settle(0, 0, true).status_code, 0);
     assert_eq!(v.snapshot().progress[0].claimed, 1000)
 }
@@ -330,35 +348,29 @@ fn repeated_claims_pay_only_new_accrual() {
 fn step_does_not_release_fractional_interval() {
     let mut v = Book::funded();
     fails(v.claim(1, 129), E_EMPTY);
-    assert_eq!(v.claim(1, 130).outbound_intents[0].value_main, 210);
+    assert_outbound_principal(v.claim(1, 130), 210);
     v.settle(1, 0, true);
     fails(v.claim(1, 159), E_EMPTY);
-    assert_eq!(v.claim(1, 160).outbound_intents[0].value_main, 210)
+    assert_outbound_principal(v.claim(1, 160), 210)
 }
 #[test]
 fn cancellation_freezes_earned_rights() {
     let mut v = Book::funded();
     assert_eq!(v.cancel(0, 150).status_code, 0);
     assert_eq!(v.snapshot().progress[0].cap, 500);
-    assert_eq!(v.claim(0, 1000).outbound_intents[0].value_main, 500);
+    assert_outbound_principal(v.claim(0, 1000), 500);
     v.settle(0, 0, true);
     fails(v.claim(0, 2000), E_EMPTY);
-    assert_eq!(v.refund(0, 2000).outbound_intents[0].value_main, 500);
+    assert_outbound_principal(v.refund(0, 2000), 500);
     v.settle(0, 1, true);
-    assert_eq!(
-        (
-            v.snapshot().progress[0].claimed,
-            v.snapshot().progress[0].refunded
-        ),
-        (500, 500)
-    )
+    assert_eq!((v.snapshot().progress[0].claimed, v.snapshot().progress[0].refunded), (500, 500))
 }
 #[test]
 fn cancellation_before_cliff_returns_everything() {
     let mut v = Book::funded();
     assert_eq!(v.cancel(0, 129).status_code, 0);
     fails(v.claim(0, 200), E_EMPTY);
-    assert_eq!(v.refund(0, 200).outbound_intents[0].value_main, 1000)
+    assert_outbound_principal(v.refund(0, 200), 1000)
 }
 #[test]
 fn cancellation_is_owner_only_and_once() {
@@ -368,24 +380,22 @@ fn cancellation_is_owner_only_and_once() {
     fails(v.cancel(0, 160), E_PHASE)
 }
 #[test]
-fn irrevocable_and_completed_streams_cannot_cancel() {
+fn irrevocable_streams_cannot_cancel_and_completed_rights_are_preserved() {
     let mut v = Book::funded();
     fails(v.cancel(2, 150), E_IRREVOCABLE);
-    fails(v.cancel(0, 200), E_PHASE)
+    assert_eq!(v.cancel(0, 200).status_code, 0);
+    assert_eq!(v.snapshot().progress[0].cap, 1000)
 }
 #[test]
 fn owner_cannot_refund_active_or_earned_balance() {
     let mut v = Book::funded();
     fails(v.refund(0, 150), E_PHASE);
     v.cancel(0, 150);
-    fails(
-        v.call(BENEFICIARIES[0], ids::REFUND, vec![0], 0, 150),
-        E_AUTH,
-    );
+    fails(v.call(BENEFICIARIES[0], ids::REFUND, vec![0], 0, 150), E_AUTH);
     v.refund(0, 150);
     v.settle(0, 1, true);
     fails(v.refund(0, 160), E_EMPTY);
-    assert_eq!(v.claim(0, 160).outbound_intents[0].value_main, 500)
+    assert_outbound_principal(v.claim(0, 160), 500)
 }
 #[test]
 fn cancel_while_beneficiary_payment_pending_preserves_it() {
@@ -393,10 +403,10 @@ fn cancel_while_beneficiary_payment_pending_preserves_it() {
     v.claim(0, 150);
     v.cancel(0, 160);
     assert_eq!(v.snapshot().progress[0].cap, 600);
-    assert_eq!(v.refund(0, 160).outbound_intents[0].value_main, 400);
+    assert_outbound_principal(v.refund(0, 160), 400);
     v.settle(0, 1, true);
     v.settle(0, 0, true);
-    assert_eq!(v.claim(0, 160).outbound_intents[0].value_main, 100)
+    assert_outbound_principal(v.claim(0, 160), 100)
 }
 #[test]
 fn both_lanes_are_independent_and_each_blocks_duplicate_dispatch() {
@@ -424,7 +434,7 @@ fn observed_time_never_regresses() {
     v.call(STRANGER, ids::STATUS, vec![], 0, 160);
     v.cancel(0, 140);
     assert_eq!(v.snapshot().progress[0].cutoff, 160);
-    assert_eq!(v.claim(0, 130).outbound_intents[0].value_main, 600)
+    assert_outbound_principal(v.claim(0, 130), 600)
 }
 #[test]
 fn success_settles_once_and_replay_has_no_effect() {
@@ -446,10 +456,7 @@ fn hundred_failed_transfers_restore_full_entitlement_then_retry() {
     }
     assert_eq!(v.claim(0, 150).status_code, 0);
     assert_eq!(v.settle(0, 0, true).status_code, 0);
-    assert_eq!(
-        (v.snapshot().nonce, v.snapshot().progress[0].claimed),
-        (101, 500)
-    )
+    assert_eq!((v.snapshot().nonce, v.snapshot().progress[0].claimed), (101, 500))
 }
 #[test]
 fn failed_refund_restores_only_unvested_right() {
@@ -457,9 +464,9 @@ fn failed_refund_restores_only_unvested_right() {
     v.cancel(0, 150);
     v.refund(0, 150);
     v.settle(0, 1, false);
-    assert_eq!(v.refund(0, 200).outbound_intents[0].value_main, 500);
+    assert_outbound_principal(v.refund(0, 200), 500);
     v.settle(0, 1, true);
-    assert_eq!(v.claim(0, 200).outbound_intents[0].value_main, 500)
+    assert_outbound_principal(v.claim(0, 200), 500)
 }
 #[test]
 fn failure_requires_exact_principal_and_empty_body() {
@@ -499,7 +506,7 @@ fn callback_source_handler_and_extras_are_authenticated() {
         match t {
             0 => s.source = Some(address(99)),
             1 => s.method = ids::STATUS,
-            2 => s.extra = vec![(2, 1)],
+            2 => s.extra = vec![(7, 1)],
             _ => s.request = true,
         };
         if t == 3 {
@@ -507,6 +514,47 @@ fn callback_source_handler_and_extras_are_authenticated() {
         } else {
             fails(invoke::<Vesting>(&v.state, &s), E_CALLBACK)
         }
+    }
+}
+#[test]
+fn native_callbacks_accept_separate_shell_fee_refunds() {
+    for success in [false, true] {
+        let mut v = Book::funded();
+        v.claim(0, 150);
+        let mut receipt = v.receipt(0, 0, success);
+        receipt.extra = vec![(SHELL_CURRENCY_ID, 17)];
+        let out = invoke::<Vesting>(&v.state, &receipt);
+        assert_eq!(out.status_code, 0);
+        v.accept(&out);
+        assert_eq!(v.snapshot().progress[0].claimed, if success { 500 } else { 0 });
+        assert_eq!(v.snapshot().progress[0].lanes[0].pending, 0);
+        assert_eq!(v.snapshot().due(0, 0, 150), Ok(if success { 0 } else { 500 }));
+        fails(invoke::<Vesting>(&v.state, &receipt), E_CALLBACK);
+    }
+}
+#[test]
+fn fee_refund_never_replaces_or_enlarges_principal() {
+    let mut v = Book::funded();
+    v.claim(0, 150);
+    let receipt = v.receipt(0, 0, false);
+    for (value, extra) in [
+        (0, vec![(SHELL_CURRENCY_ID, 500)]),
+        (499, vec![(SHELL_CURRENCY_ID, 1)]),
+        (500, vec![(SHELL_CURRENCY_ID, 0)]),
+        (500, vec![(7, 1)]),
+    ] {
+        let invalid = Spec { value, extra, ..receipt.clone() };
+        fails(invoke::<Vesting>(&v.state, &invalid), E_CALLBACK);
+    }
+}
+#[test]
+fn callback_currency_order_and_uniqueness_remain_canonical() {
+    let mut v = Book::funded();
+    v.claim(0, 150);
+    let receipt = v.receipt(0, 0, false);
+    for extra in [vec![(PRINCIPAL_CURRENCY_ID, 1)], vec![(7, 1), (SHELL_CURRENCY_ID, 1)]] {
+        let invalid = Spec { extra, ..receipt.clone() };
+        assert!(avm_contract_sdk::decode_message_input(&frame(&v.state, &invalid)).is_err());
     }
 }
 #[test]
@@ -533,8 +581,8 @@ fn zero_hash_and_wrong_cause_address_are_rejected() {
     assert!(avm_contract_sdk::decode_message_input(&frame(&v.state, &s)).is_err());
     s.callback = Some((0, [0x82; 32]));
     let mut b = frame(&v.state, &s);
-    let m = 302 + STATE_BYTES + 4;
-    let cause = m + 192 + 32;
+    let m = b.len() - 8 - message(&s).len();
+    let cause = m + 176 + 32;
     b[cause] ^= 1;
     assert!(avm_contract_sdk::decode_message_input(&b).is_err())
 }
@@ -542,7 +590,8 @@ fn zero_hash_and_wrong_cause_address_are_rejected() {
 fn ordinary_or_external_calls_cannot_impersonate_callback() {
     let mut v = Book::funded();
     v.claim(0, 150);
-    fails(v.call(OWNER, ids::CALLBACK, vec![0], 0, 150), E_ARGS);
+    fails(v.call_from(None, ids::CALLBACK, vec![0], 0, 150), E_ARGS);
+    fails(v.call(OWNER, ids::CALLBACK, vec![0], 0, 150), E_AUTH);
     let mut s = v.receipt(0, 0, true);
     s.callback = None;
     fails(invoke::<Vesting>(&v.state, &s), E_AUTH)
@@ -567,7 +616,7 @@ fn only_shell_is_accepted_as_operating_topup() {
         (vec![(2, 1)], 1, E_VALUE),
     ] {
         let s = Spec {
-            actor: STRANGER,
+            source: Some(wallet(STRANGER)),
             method: ids::TOPUP,
             extra,
             value,
@@ -605,13 +654,13 @@ fn nonce_exhaustion_is_fail_closed() {
 fn accounting_and_reserved_corruption_is_rejected() {
     let v = Book::funded();
     for o in [
-        1657,
-        1673,
-        1672 + 24,
-        1672 + 56,
-        1672 + 56 + 16,
-        1672 + 56 + 40,
-        STATE_BASE + 7 * 200,
+        CONFIG_BYTES + 1,
+        STATE_BASE + 1,
+        STATE_BASE + 24,
+        STATE_BASE + 56,
+        STATE_BASE + 56 + 16,
+        STATE_BASE + 56 + 40,
+        STATE_BASE + 7 * PROGRESS_BYTES,
     ] {
         let mut b = v.state.clone();
         b[o] ^= 1;
@@ -625,7 +674,7 @@ fn all_sixteen_lanes_at_u128_max_settle_in_reverse() {
     let q = u128::MAX / 8;
     for i in 0..8 {
         c.streams[i] = Stream {
-            key: BENEFICIARIES[0],
+            wallet: wallet(BENEFICIARIES[0]),
             payout: address(2 + i as u8 * 2),
             refund: address(3 + i as u8 * 2),
             total: q + if i == 7 { 7 } else { 0 },
@@ -667,12 +716,7 @@ fn bound_receiver(kind: u8, index: u8) -> Vec<u8> {
     let b = receiver(kind, index);
     let mut body = vec![0; 64];
     put_address(&mut body, 0, address(1));
-    let s = Spec {
-        destination: address(2),
-        method: ids::BIND,
-        body,
-        ..Spec::default()
-    };
+    let s = Spec { destination: address(2), method: ids::BIND, body, ..Spec::default() };
     let out = invoke::<Receiver>(&b, &s);
     apply(&b, out.state_update.as_ref().unwrap())
 }
@@ -688,6 +732,18 @@ fn receipt_spec(kind: u8, index: u8, nonce: u64, amount: u128) -> Spec {
     }
 }
 #[test]
+fn receiver_owner_key_is_the_deploy_owner_id() {
+    let b = receiver(0, 0);
+    assert_eq!(&b[..32], &OWNER);
+    let s = Spec {
+        destination: address(2),
+        deploy: true,
+        body: envelope_for([0; 32], &[0, 0]),
+        ..Spec::default()
+    };
+    fails(<Receiver as avm_contract_sdk::Contract>::init(input(&frame(&[], &s))), E_RECEIVER_AUTH)
+}
+#[test]
 fn receiver_is_bound_by_owner_once() {
     let b = receiver(0, 0);
     let mut body = vec![0; 64];
@@ -701,10 +757,7 @@ fn receiver_is_bound_by_owner_once() {
     };
     fails(invoke::<Receiver>(&b, &s), E_RECEIVER_AUTH);
     let b = bound_receiver(0, 0);
-    fails(
-        invoke::<Receiver>(&b, &Spec { actor: OWNER, ..s }),
-        E_RECEIVER_ARGS,
-    )
+    fails(invoke::<Receiver>(&b, &Spec { actor: OWNER, ..s }), E_RECEIVER_ARGS)
 }
 #[test]
 fn receiver_enforces_configured_role_index_and_amount() {
@@ -712,10 +765,7 @@ fn receiver_enforces_configured_role_index_and_amount() {
     for s in [
         receipt_spec(1, 0, 1, 100),
         receipt_spec(0, 1, 1, 100),
-        Spec {
-            value: 99,
-            ..receipt_spec(0, 0, 1, 100)
-        },
+        Spec { value: 99, ..receipt_spec(0, 0, 1, 100) },
     ] {
         fails(invoke::<Receiver>(&b, &s), E_RECEIVER_ARGS)
     }
@@ -724,18 +774,9 @@ fn receiver_enforces_configured_role_index_and_amount() {
 fn receiver_requires_bound_source_and_callback_request() {
     let b = bound_receiver(0, 0);
     for s in [
-        Spec {
-            source: Some(address(4)),
-            ..receipt_spec(0, 0, 1, 100)
-        },
-        Spec {
-            request: false,
-            ..receipt_spec(0, 0, 1, 100)
-        },
-        Spec {
-            source: None,
-            ..receipt_spec(0, 0, 1, 100)
-        },
+        Spec { source: Some(address(4)), ..receipt_spec(0, 0, 1, 100) },
+        Spec { request: false, ..receipt_spec(0, 0, 1, 100) },
+        Spec { source: None, ..receipt_spec(0, 0, 1, 100) },
     ] {
         fails(invoke::<Receiver>(&b, &s), E_RECEIVER_AUTH)
     }
@@ -756,38 +797,21 @@ fn receiver_rejection_has_no_credit_effect() {
     let b = bound_receiver(0, 0);
     let out = invoke::<Receiver>(
         &b,
-        &Spec {
-            destination: address(2),
-            method: ids::REJECT,
-            body: vec![1],
-            ..Spec::default()
-        },
+        &Spec { destination: address(2), method: ids::REJECT, body: vec![1], ..Spec::default() },
     );
     let b = apply(&b, out.state_update.as_ref().unwrap());
-    fails(
-        invoke::<Receiver>(&b, &receipt_spec(0, 0, 1, 100)),
-        E_REJECT,
-    )
+    fails(invoke::<Receiver>(&b, &receipt_spec(0, 0, 1, 100)), E_REJECT)
 }
 #[test]
 fn receiver_rejects_unexpected_currency_and_overflow() {
     let b = bound_receiver(0, 0);
     fails(
-        invoke::<Receiver>(
-            &b,
-            &Spec {
-                extra: vec![(2, 1)],
-                ..receipt_spec(0, 0, 1, 100)
-            },
-        ),
+        invoke::<Receiver>(&b, &Spec { extra: vec![(2, 1)], ..receipt_spec(0, 0, 1, 100) }),
         E_RECEIVER_ARGS,
     );
     let out = invoke::<Receiver>(&b, &receipt_spec(0, 0, 1, u128::MAX));
     let b = apply(&b, out.state_update.as_ref().unwrap());
-    fails(
-        invoke::<Receiver>(&b, &receipt_spec(0, 0, 2, 1)),
-        E_RECEIVER_ARGS,
-    )
+    fails(invoke::<Receiver>(&b, &receipt_spec(0, 0, 2, 1)), E_RECEIVER_ARGS)
 }
 
 #[test]
@@ -821,11 +845,7 @@ fn generated_sequences_conserve_principal_and_preserve_earned_rights() {
                 };
                 let method = [ids::CLAIM, ids::CANCEL, ids::REFUND, ids::STATUS]
                     [((seed >> 32) % 4) as usize];
-                let body = if method == ids::STATUS {
-                    vec![]
-                } else {
-                    vec![i as u8]
-                };
+                let body = if method == ids::STATUS { vec![] } else { vec![i as u8] };
                 let before = v.state.clone();
                 let out = v.call(actor, method, body, 0, time);
                 if out.status_code != 0 {

@@ -1,0 +1,90 @@
+{
+  "status": "PASS",
+  "scope": "standalone local correctness only; synthetic ECC0; no Shellnet/Mainnet deploy, funded state migration, or production performance claim",
+  "tested_source_commit": "095a3bf483196902595ca8a89bf5868d11247535",
+  "base_commit": "0cfbdeed0ed856e6d453d937f9640be29f963899",
+  "sdk_release": "0.6.8",
+  "sdk_source_commit": "072352bac1c682505625d60ed6b92ce6618db63c",
+  "runtime_source_commit": "11451d4a83c8dcf6731010b63157872a2f82c366",
+  "sdk_archive_sha256": "64075ed80d74058a663defe008e5786c05bca86a2d32b19f18cb6a29c0ae8efa",
+  "verified_tool_sha256": {
+    "avm-contract-build": "1c3e5d43ca3bf636fa18ac29d2111950ed7fd1806ba7269599ff1ad48294cb43",
+    "avm-local-stand": "6b834e46491d3b080d7411708c093ff2ef5e088d02a3a0a150ac2df4bca143c2"
+  },
+  "rust_toolchain": "1.99.1",
+  "binaryen": "133",
+  "checks": {
+    "native_passed": 77,
+    "rust_and_wasm_clippy": "PASS",
+    "deterministic_builder": "PASS",
+    "deterministic_optimizer": "PASS",
+    "abi_exports_no_host_imports": "PASS",
+    "bigint_oracle_cases": 1200,
+    "generated_state_transitions": 14400,
+    "complete_wasm_journey": "PASS",
+    "memory_report_batches": 132
+  },
+  "accounting": {
+    "claimed": 1100,
+    "refunded": 800,
+    "held": 0,
+    "pending": 0
+  },
+  "journal_replay": {
+    "accepted_input_count": 103,
+    "receipt_count": 103
+  },
+  "contracts": {
+    "vesting": {
+      "deployed_wasm_sha256": "58b0e2da953dba2083c382f52818cf881b0b513ab3c175bd679d84e822a10ae3",
+      "deployed_wasm_blake3": "ca3c13fca320892a06b65a0875868caf67ec827e3fa4c34a7183d4a37cc8be7e",
+      "wasm_bytes": 59414,
+      "measured_on_deployment_wasm": {
+        "test_invocations": 68,
+        "initial_bytes": 65536,
+        "peak_bytes": 196608,
+        "declared_max_bytes": 196608,
+        "rejected_growths": 0
+      },
+      "stack_and_arena_from_upstream_profile": {
+        "stack_bytes": 26064,
+        "arena_bytes": 68697,
+        "upstream_test_calls": 68
+      }
+    },
+    "receiver": {
+      "deployed_wasm_sha256": "0d951be24d7a012bbde05b2490ce05554c2e209ae0770cea4e6c30d75eabd239",
+      "deployed_wasm_blake3": "2a3e8eed5f2054e0a7784fe926515c7ddf52c9a54b0174921f39c7c25dd7a135",
+      "wasm_bytes": 39688,
+      "measured_on_deployment_wasm": {
+        "test_invocations": 76,
+        "initial_bytes": 65536,
+        "peak_bytes": 131072,
+        "declared_max_bytes": 131072,
+        "rejected_growths": 0
+      },
+      "stack_and_arena_from_upstream_profile": {
+        "stack_bytes": 2752,
+        "arena_bytes": 42492,
+        "upstream_test_calls": 76
+      }
+    },
+    "wallet_fixture": {
+      "deployed_wasm_sha256": "88a9bf03f606edc437f67140ec00f900d75e98880177489231aec4f5325690df",
+      "deployed_wasm_blake3": "23600e04b5df0e4c5e6ff10259b63b6c543743577f0c36b34550748c51e7b40c",
+      "wasm_bytes": 41622,
+      "measured_on_deployment_wasm": {
+        "test_invocations": 62,
+        "initial_bytes": 65536,
+        "peak_bytes": 131072,
+        "declared_max_bytes": 393216,
+        "rejected_growths": 0
+      },
+      "stack_and_arena_from_upstream_profile": {
+        "stack_bytes": 2784,
+        "arena_bytes": 131759,
+        "upstream_test_calls": 564
+      }
+    }
+  }
+}

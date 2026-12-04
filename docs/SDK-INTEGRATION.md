@@ -1,35 +1,39 @@
-# SDK integration candidate
+# Standalone SDK integration
 
-The project is intended to become an `examples/vesting-streams` directory in
-`gosh-sh/avm-sdk`. For a future integration, retain this nested workspace and
-replace the vendored SDK path dependencies: from `core`, use
-`../../../crates/avm-contract-sdk`; from `contracts/vesting` and
-`contracts/receiver`, use `../../../../crates/avm-contract-sdk`. Do not copy or modify the
-upstream SDK implementation. Adjust workspace inheritance and the licence path,
-then rerun the complete native, WASM, packaged build, and actual stand gate.
+The nested workspace contains the core, vesting and receiver contracts and
+application tests. All depend on the pinned guest SDK vendored in this repository. Both
+guests export the MessageIsolated entrypoints without host imports or external
+Rust libraries. Constructor data comes from `MessageInput::deploy().init_data()`;
+the application does not parse a second deployment-envelope format.
 
-Useful regressions introduced here include full-range time-based accrual, cliff
-catch-up, stepped terminal remainder, cancellation while payout is pending,
-independent beneficiary and refund callbacks, exact failed-payment principal
-return, nonce/time replay checks, and native sixteen-lane concurrency.
+`MessageInput.context.block_time` supplies deterministic execution time. The
+vesting initializer records its first observation; schedule fields remain
+relative seconds in both configuration and state. Later calls compute elapsed
+seconds from that observation. No host clock or host import is used. The
+initializer and funding method have no elapsed-time admission cutoff.
 
-The actual stand uses explicit deterministic timestamps. Its first publication
-initializes receiver authority as `developer`, whereas vesting initialization
-in this journey uses `package-owner`. The test reads actual receiver owner state
-and configures the vesting owner separately; publisher and account-owner identities
-must not be assumed interchangeable.
+The example chooses `PRINCIPAL_CURRENCY_ID = 0` solely for synthetic test
+principal. Funding, outbound payments and failed-payment principal returns
+carry that explicit ECC id. SHELL id 2 pays for execution and may appear in
+native callbacks as an unused FUEL refund. Other currencies, missing principal
+or incorrect principal amounts do not settle a lane. The choice of ECC0 is
+neither a token identity assignment nor a conversion of an older main field.
 
-Canonical method and event identifiers come from the official ACAB output,
-not hand-chosen numbers. `scripts/sync_ids.py --check` verifies them. When metadata
-is intentionally changed, first build metadata, regenerate identifiers using
-`python3 scripts/sync_ids.py`, and rebuild before running the full gate.
+Canonical method/event IDs are checked against official builder ACAB output by
+`scripts/sync_ids.py --check`. `scripts/check.sh` requires an external
+`AVM_EVIDENCE_DIR`, runs native tests and both guest checks, builds real WASM and
+executes the complete local stand journey and replay. `AVM_LOCAL_STAND` and
+`AVM_WASMTIME_PROFILE` may select an explicit matching stand/profile.
 
-This archive is a standalone candidate. It does not claim an upstream PR,
-maintainer review or bounty acceptance for this third project.
+The journey deploys each receiver and the vesting account with the Developer
+key as deploy `owner_id` and checks that the receiver state carries it at
+`owner_key_offset` 0. Package publication ownership and the owner key are
+different roles. Participants act through wallets built from `fixtures/wallet`;
+the application status of a wallet call is read from the wallet's
+`wallet.callback` event. Real native callbacks settle payments; no callback is fabricated by
+the journey.
 
-## SDK 0.2.0
-
-See [the standalone compatibility result](SDK-020.md). In-tree integration must
-use the current SDK path dependency and reviewed lock, without RUSTC_WRAPPER.
-The existing upstream integration PR is #11. Its approval and validation
-are separate from these standalone checks.
+The native address-preimage regression passes real deployment envelopes to
+`Vesting::init`, checks the borrowed constructor bytes, and compares the
+contract's persisted configuration across execution origins. The stand journey
+also compares actual address quotes at different execution times.

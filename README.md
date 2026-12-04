@@ -1,89 +1,79 @@
 # AVM Vesting Streams
 
-A Rust AVM reference application for scheduled grants, contributor payments, and
-token vesting. One funded contract manages up to eight independent streams with
-immutable recipients, cliffs, linear or stepped accrual, and optional cancellation.
-Designed as an SDK example and regression-suite candidate.
+A MessageIsolated Rust example for up to eight fixed-beneficiary grants, with
+cliffs, linear or stepped accrual, optional cancellation and independent
+payout/refund callback lanes. This standalone repository vendors the guest SDK source from immutable AVM SDK
+0.6.8, while retaining the original application's MIT license.
 
-## SDK 0.2.0 compatibility
+The example explicitly chooses ECC id `0` for synthetic test principal. This
+does not assign an asset to ECC0, reserve that id in AVM, convert an older
+currency format, or provide a live token adapter. Execution funds are SHELL
+(ECC id `2`), accounted for separately.
 
-Verified on 14 October 2026 with the published SDK 0.2.0 bundle and its guest SDK
-0.1.1: **60 application + 13 SDK = 73 native tests**, all contract builds and
-lints, and the actual AVM journey/replay passed. [Migration and provenance](docs/SDK-020.md)
-record the exact tools, profile and limitations. [GitHub Actions](https://github.com/h2so4nackl-code/avm-vesting-streams/actions)
-provides the current hosted result. The application contract logic is unchanged.
+Every participant acts through its own keyed wallet (the SDK `wallet`
+example): it signs an external to its wallet, which sends the internal call and
+any value to the vesting account. The owner funds the exact aggregate principal
+once at any execution time from its wallet, and cancels or refunds by
+externals signed with the owner key the account keeps at `owner_key_offset` 0.
+Beneficiaries claim from their configured wallets to immutable payout
+destinations. Schedule start, cliff and end are durations from the first
+execution, read against deterministic AVM block time. No calendar timestamp
+is part of constructor data or the account address, and late deployment or
+funding is accepted. A claim releases the amount due at that execution; a
+terminal cliff releases all funds on the first claim at or after its end.
+Cancellation freezes earned rights and permits only the unearned part to reach the fixed
+refund destination. Each lane allows one pending payment; only an authentic
+callback settles or restores its entitlement. Missing callbacks keep that lane
+pending. Cancellation after end preserves all earned funds. Native callbacks may carry unused FUEL refunds as SHELL; those refunds
+cannot replace or enlarge the principal entitlement.
 
-## Behavior
+The local journey externally deploys one wallet per stand identity, each
+receiver and both grant books. Every deployed account starts its own DApp. It funds grants of 1,000, 600 and 300 test units, exercises claims from a foreign wallet, externals
+under a foreign key or with value, and premature claims, rejects and retries a
+payout and a refund, then checks receiver totals `[[400,600],[400,200],[300,0]]`. It requires final
+claimed=1,100, refunded=800, held=0 and pending=0 for the primary grant book.
+It also checks that an independent book accepts funding after its schedule
+has elapsed, then requires an empty queue and exact journal replay of roots,
+accepted inputs and fees. This is a local correctness fixture,
+not a network, production performance or security audit result.
 
-- The owner funds the exact aggregate grant amount once, before the earliest start.
-- Each beneficiary signs to claim their newly accrued entitlement. Principal goes
-  to the fixed payout address; callers cannot redirect it.
-- A cliff gates the entire grant until its timestamp, then catches up from the
-  start. Stepped schedules release complete intervals and the remainder at the end.
-- Optional owner cancellation freezes earned rights. Beneficiaries keep the earned
-  part; the owner can return only the unearned part to the fixed refund address.
-- Every stream has separate beneficiary and refund lanes. One pending lane does
-  not block other streams or the opposite lane.
-- Successful native callbacks settle principal once. Failed delivery must return
-  the exact principal before that lane can retry. Receipts bind source, method,
-  causal logical time, and, on success, the exact nonce and payment body.
-- Arithmetic supports the full `u128` range without multiplying amount by time
-  in `u128`. State stays bounded across repeated claims and retries.
-
-## Verified local journey
-
-The actual AVM journey deploys one vesting account and six bound receiver accounts.
-It funds three grants, checks unauthorized and premature claims, rejects and retries
-a beneficiary payment, cancels two streams, rejects and retries a refund, and finishes
-an irrevocable stream. Final receiver totals are:
-
-| Stream | Funded | Beneficiary received | Refund received |
-| --- | ---: | ---: | ---: |
-| Linear, cancelled | 1,000 | 400 | 600 |
-| Stepped, cancelled | 600 | 400 | 200 |
-| Irrevocable | 300 | 300 | 0 |
-| Total | 1,900 | 1,100 | 800 |
-
-No principal remains held or pending. The queue is empty and journal replay matches
-account and registry roots, accepted-input count, and cumulative fees. These are
-local main-value units, not a live NACKL payment or bounty award.
-
-## Validation and reproduction
-
-Requirements: Linux x86-64-v3, glibc >=2.39 (Windows: WSL2), Bash, Python >=3.11, curl and Rust/Cargo 1.93.0.
-Dependencies are vendored; Rust checks and builds run offline after tool installation.
+Use Rust 1.99.1 with rustfmt, Clippy and `wasm32-unknown-unknown`, Python 3.11+
+with the `blake3` package and a matching installed SDK/tool profile. From this repository root (Linux x86-64-v3 with glibc ≥2.39, or WSL2):
 
 ```bash
-rustup toolchain install 1.93.0 --profile minimal --component rustfmt --component clippy
-rustup target add wasm32-unknown-unknown --toolchain 1.93.0
-bash scripts/install_runtime.sh
-bash scripts/install_binaryen.sh
-bash scripts/check.sh
+tools=$(mktemp -d)
+python3 -m venv "$tools/venv"
+source "$tools/venv/bin/activate"
+python3 -m pip install blake3==1.0.11
+bash scripts/install_runtime.sh "$tools"
+bash scripts/install_binaryen.sh "$tools"
+mkdir -p "$tools/tmp"
+export TMPDIR="$tools/tmp"
+export AVM_EVIDENCE_DIR="$tools/vesting-check"
+bash scripts/check.sh "$tools/avm-sdk-linux-x86_64" \
+  "$tools/binaryen-version_133/bin/wasm-opt"
 ```
 
-`check.sh` verifies formatting, source hashes, the seeded independent Python oracle,
-native and WASM Clippy, 60 application regressions and 13 SDK tests, official
-reproducible builds, canonical identifiers, two matching optimizer outputs, WASM
-exports without host imports, and the actual local stand journey. One regression
-checks 1,200 bigint oracle cases; another exercises 14,400 generated state transitions.
-Sixteen simultaneous pending lanes and reverse settlement are native regressions;
-the actual stand journey automatically drains its delivery queue.
+The check runs the native regression suite, 1,200 independent Python bigint
+oracle cases, 14,400 generated state transitions, both real WASM builds and
+Clippy checks, canonical identifier and no-import export checks, then the
+complete stand journey and replay. The official builder checks two clean
+compilations. The checksum-pinned Binaryen 133 optimizer runs twice and its
+outputs must match. Generated evidence goes into the external directory
+selected above.
 
-Included local results are in [`evidence/`](evidence/). The full local journal is
-compressed as `avm-e2e.json.gz`; `avm-e2e-summary.json` provides the final accounting.
-The workflow generates a fresh uncompressed journal and uploads all results as an
-Actions artifact. Check [GitHub Actions](https://github.com/h2so4nackl-code/avm-vesting-streams/actions)
-for the current hosted CI result.
+Recipients must be distinct from the vesting account and each other.
+Constructor data accepts full addresses in any DApp. Receivers are bound
+fixtures that retain payments and provide no withdrawal API. Callback checks
+use native VM authenticity and replay protection; they do not promise safety
+against arbitrary forged VM headers. No upgrade or state migration is supplied.
 
-## Scope
+See the [application protocol](docs/SPEC.md), [source provenance](docs/PROVENANCE.md)
+and [SDK integration notes](docs/SDK-INTEGRATION.md).
 
-Recipients must be distinct accounts in the same DApp. The receiver is a bound
-testing fixture that retains payments; it is not a general wallet or withdrawal
-adapter. Missing callbacks keep the affected lane pending, because unlocking it
-without an authentic outcome could permit double payment. Receipt checks rely on
-AVM-native callback authenticity and queue replay protection, not on resistance
-to arbitrary forged VM headers. SHELL operating funds are separate from principal.
+The prior SDK 0.2.0 binaries and validation are [historical](evidence/historical-sdk-0.2.0/). This version is fresh deployment only: measure memory again if the guest code or workload changes. The SDK release declares Shellnet compatibility, but local ECC0 test principal is not evidence that Shellnet eccUSDC, NACKL, or any previously deployed account is supported by this application.
 
-See [the protocol specification](docs/SPEC.md), [provenance](docs/PROVENANCE.md),
-and [SDK integration notes](docs/SDK-INTEGRATION.md). Project code is MIT licensed;
-the unchanged vendored SDK retains its upstream licence.
+See the [standalone 0.6.8 validation record](evidence/sdk-0.6.8/validation.json)
+for deployment artifact hashes and observed peak linear memory. The upstream
+stack and arena budgets were not minimized again; the final standalone WASM
+was exercised under those budgets with zero rejected growth events.

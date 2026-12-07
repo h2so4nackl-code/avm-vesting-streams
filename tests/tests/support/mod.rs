@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 use avm_contract_sdk::{
-    decode_message_input, AccountAddress, Contract, MessageInput, MessageOutput, StateOutputMode,
-    StateUpdate,
+    decode_message_input, AccountAddress, Contract, CurrencyAmount, MessageInput, MessageOutput,
+    StateOutputMode, StateUpdate,
 };
 use avm_stream_core::{state::*, *};
 use avm_stream_vesting::Vesting;
@@ -9,16 +9,17 @@ pub const OWNER: [u8; 32] = [0x51; 32];
 pub const BENEFICIARIES: [[u8; 32]; 3] = [[0x61; 32], [0x62; 32], [0x63; 32]];
 pub const STRANGER: [u8; 32] = [0x71; 32];
 pub fn address(id: u8) -> AccountAddress {
-    AccountAddress {
-        dapp_id: [0x11; 32],
-        account_id: [id; 32],
-    }
+    AccountAddress { dapp_id: [0x11; 32], account_id: [id; 32] }
+}
+/// The keyed wallet of `key`: every value-bearing or beneficiary call arrives from it.
+pub fn wallet(key: [u8; 32]) -> AccountAddress {
+    AccountAddress { dapp_id: [0x11; 32], account_id: key }
 }
 pub fn config() -> Config {
     let mut streams = [Stream::default(); MAX_STREAMS];
     for i in 0..3 {
         streams[i] = Stream {
-            key: BENEFICIARIES[i],
+            wallet: wallet(BENEFICIARIES[i]),
             payout: address(2 + i as u8 * 2),
             refund: address(3 + i as u8 * 2),
             total: [1000, 700, 300][i],
@@ -29,18 +30,28 @@ pub fn config() -> Config {
             revocable: i != 2,
         };
     }
-    Config {
-        owner: OWNER,
-        fuel: 10000,
-        count: 3,
-        streams,
-    }
+    Config { owner: OWNER, owner_wallet: wallet(OWNER), fuel: 10000, count: 3, streams }
 }
 pub fn envelope(data: &[u8]) -> Vec<u8> {
+    envelope_for(OWNER, data)
+}
+pub fn envelope_for(owner_id: [u8; 32], data: &[u8]) -> Vec<u8> {
     let mut b = vec![0; 288];
     b[..4].copy_from_slice(b"ACDP");
+    b[136..168].copy_from_slice(&owner_id);
     b[268..272].copy_from_slice(&(data.len() as u32).to_le_bytes());
     b.extend_from_slice(data);
+    b
+}
+/// Deploy init data of `c`: the payout and refund receivers live in the
+/// vesting account's DApp and are named by account id, with a zero DApp id.
+pub fn init_data(c: &Config) -> Vec<u8> {
+    let mut b = c.encode();
+    for i in 0..usize::from(c.count) {
+        let o = HEADER_BYTES + i * ROW_BYTES;
+        b[o + 64..o + 96].fill(0);
+        b[o + 128..o + 160].fill(0);
+    }
     b
 }
 #[derive(Clone)]
@@ -94,23 +105,28 @@ fn extras(b: &mut Vec<u8>, entries: &[(u32, u128)], count: bool) {
     }
 }
 pub fn message(s: &Spec) -> Vec<u8> {
-    let mut b = vec![0; if s.source.is_some() { 192 } else { 208 }];
+    let mut transferred = s.extra.clone();
+    if s.value != 0 {
+        transferred.insert(0, (PRINCIPAL_CURRENCY_ID, s.value));
+    }
+    let mut b = vec![0; if s.source.is_some() { 176 } else { 192 }];
     b[0] = u8::from(s.source.is_none());
     b[1] = if s.source.is_some() {
-        u8::from(s.callback.is_some()) | if s.request { 4 } else { 0 }
+        u8::from(s.callback.is_some())
+            | if s.deploy { 2 } else { 0 }
+            | if s.request { 4 } else { 0 }
     } else {
         1 | if s.deploy { 2 } else { 0 }
     };
-    b[2..4].copy_from_slice(&(s.extra.len() as u16).to_le_bytes());
+    b[2..4].copy_from_slice(&(transferred.len() as u16).to_le_bytes());
     b[4..8].copy_from_slice(&(s.body.len() as u32).to_le_bytes());
     b[8..16].copy_from_slice(&s.method.to_le_bytes());
-    b[16..32].copy_from_slice(&s.value.to_le_bytes());
-    b[32..48].copy_from_slice(&10000u128.to_le_bytes());
-    b[48..56].copy_from_slice(&s.created_lt.to_le_bytes());
-    b[56..60].copy_from_slice(&s.time.to_le_bytes());
+    b[16..32].copy_from_slice(&10000u128.to_le_bytes());
+    b[32..40].copy_from_slice(&s.created_lt.to_le_bytes());
+    b[40..44].copy_from_slice(&s.time.to_le_bytes());
     if let Some(source) = s.source {
-        put_address(&mut b, 64, source);
-        put_address(&mut b, 128, s.destination);
+        put_address(&mut b, 48, source);
+        put_address(&mut b, 112, s.destination);
         if let Some((status, hash)) = s.callback {
             b.extend_from_slice(&hash);
             b.extend_from_slice(&s.destination.dapp_id);
@@ -121,12 +137,12 @@ pub fn message(s: &Spec) -> Vec<u8> {
             b.extend_from_slice(&ids::CALLBACK.to_le_bytes());
         }
     } else {
-        b[60..64].copy_from_slice(&10000u32.to_le_bytes());
-        put_address(&mut b, 64, s.destination);
-        b[128..160].copy_from_slice(&s.actor);
-        b[160..162].copy_from_slice(&64u16.to_le_bytes());
+        b[44..48].copy_from_slice(&10000u32.to_le_bytes());
+        put_address(&mut b, 48, s.destination);
+        b[112..144].copy_from_slice(&s.actor);
+        b[144..146].copy_from_slice(&64u16.to_le_bytes());
     }
-    extras(&mut b, &s.extra, false);
+    extras(&mut b, &transferred, false);
     b.extend_from_slice(&s.body);
     if s.source.is_none() {
         b.extend_from_slice(&[0; 64]);
@@ -154,8 +170,7 @@ pub fn frame(state: &[u8], s: &Spec) -> Vec<u8> {
     b.extend_from_slice(&[0x44; 32]);
     b.push(s.mode as u8);
     b.extend_from_slice(&[0; 7]);
-    b.extend_from_slice(&s.balance.to_le_bytes());
-    extras(&mut b, &[(2, s.shells)], true);
+    extras(&mut b, &[(PRINCIPAL_CURRENCY_ID, s.balance), (SHELL_CURRENCY_ID, s.shells)], true);
     b.extend_from_slice(&(state.len() as u32).to_le_bytes());
     b.extend_from_slice(state);
     let msg = message(s);
@@ -191,6 +206,14 @@ pub fn fails(out: MessageOutput, code: u32) {
             && out.event_intents.is_empty()
     );
 }
+pub fn assert_outbound_principal(out: MessageOutput, amount: u128) {
+    assert_eq!(out.status_code, 0);
+    assert_eq!(out.outbound_intents.len(), 1);
+    assert_eq!(
+        out.outbound_intents[0].extra,
+        vec![CurrencyAmount { currency_id: PRINCIPAL_CURRENCY_ID, amount }]
+    );
+}
 pub fn invoke<C: Contract>(state: &[u8], s: &Spec) -> MessageOutput {
     let b = frame(state, s);
     let out = C::process_message(input(&b));
@@ -213,15 +236,12 @@ impl Book {
     pub fn with_config(c: Config) -> Self {
         let s = Spec {
             actor: c.owner,
+            time: 0,
             deploy: true,
-            body: envelope(&c.encode()),
+            body: envelope_for(c.owner, &init_data(&c)),
             ..Spec::default()
         };
-        Self {
-            state: initialize::<Vesting>(&s),
-            time: 10,
-            lt: 10,
-        }
+        Self { state: initialize::<Vesting>(&s), time: 10, lt: 10 }
     }
     pub fn new() -> Self {
         Self::with_config(config())
@@ -240,6 +260,7 @@ impl Book {
             self.snapshot().validate().unwrap()
         }
     }
+    /// An internal call from the wallet of `actor`.
     pub fn spec(
         &mut self,
         actor: [u8; 32],
@@ -248,10 +269,21 @@ impl Book {
         value: u128,
         time: u32,
     ) -> Spec {
+        self.spec_from(Some(wallet(actor)), method, body, value, time)
+    }
+    /// A call from `source`, or an owner-key external when `source` is `None`.
+    pub fn spec_from(
+        &mut self,
+        source: Option<AccountAddress>,
+        method: u64,
+        body: Vec<u8>,
+        value: u128,
+        time: u32,
+    ) -> Spec {
         self.lt += 10;
         self.time = time;
         Spec {
-            actor,
+            source,
             method,
             body,
             value,
@@ -269,27 +301,35 @@ impl Book {
         value: u128,
         time: u32,
     ) -> MessageOutput {
-        let s = self.spec(actor, method, body, value, time);
+        self.call_from(Some(wallet(actor)), method, body, value, time)
+    }
+    pub fn call_from(
+        &mut self,
+        source: Option<AccountAddress>,
+        method: u64,
+        body: Vec<u8>,
+        value: u128,
+        time: u32,
+    ) -> MessageOutput {
+        let s = self.spec_from(source, method, body, value, time);
         let out = invoke::<Vesting>(&self.state, &s);
         self.accept(&out);
         out
     }
     pub fn fund(&mut self) {
         let total = self.snapshot().config.total().unwrap();
-        assert_eq!(
-            self.call(OWNER, ids::FUND, vec![], total, 11).status_code,
-            0
-        )
+        assert_eq!(self.call(OWNER, ids::FUND, vec![], total, 11).status_code, 0)
     }
     pub fn claim(&mut self, i: usize, time: u32) -> MessageOutput {
-        let actor = self.snapshot().config.streams[i].key;
-        self.call(actor, ids::CLAIM, vec![i as u8], 0, time)
+        let source = self.snapshot().config.streams[i].wallet;
+        self.call_from(Some(source), ids::CLAIM, vec![i as u8], 0, time)
     }
+    /// The owner cancels and refunds by externals signed with its owner key.
     pub fn cancel(&mut self, i: usize, time: u32) -> MessageOutput {
-        self.call(OWNER, ids::CANCEL, vec![i as u8], 0, time)
+        self.call_from(None, ids::CANCEL, vec![i as u8], 0, time)
     }
     pub fn refund(&mut self, i: usize, time: u32) -> MessageOutput {
-        self.call(OWNER, ids::REFUND, vec![i as u8], 0, time)
+        self.call_from(None, ids::REFUND, vec![i as u8], 0, time)
     }
     pub fn receipt(&mut self, i: usize, kind: usize, success: bool) -> Spec {
         let s = self.snapshot();

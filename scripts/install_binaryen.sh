@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-root="$(cd "$(dirname "$0")/.." && pwd)"
-dest="${1:-$root/.runtime}"
+dest="${1:?Pass an external tool directory}"
 mkdir -p "$dest"
 dest="$(cd "$dest" && pwd)"
 archive="$dest/binaryen-version_133-x86_64-linux.tar.gz"

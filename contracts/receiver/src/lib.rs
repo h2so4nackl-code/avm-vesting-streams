@@ -29,15 +29,16 @@ fn validate(b: &[u8]) -> ResultCode<()> {
     Ok(())
 }
 fn initialize(input: MessageInput<'_>) -> ResultCode<MessageOutput> {
-    let Caller::External(owner) = input.caller else {
+    // The owner key sits at owner_key_offset 0: the deploy owner_id.
+    let owner = input.deploy().map_err(|_| E_RECEIVER_ARGS)?.owner_id();
+    if owner == [0; 32] {
         return Err(E_RECEIVER_AUTH);
-    };
-    let body = deploy_data(input.message.body())?;
+    }
+    let body = deploy_data(input)?;
     if body.len() != 2
         || body[0] > 1
         || body[1] >= 8
         || !input.state.is_empty()
-        || input.message.value_main() != 0
         || !input.message.extra().is_empty()
     {
         return Err(E_RECEIVER_ARGS);
@@ -57,7 +58,7 @@ fn process(input: MessageInput<'_>) -> ResultCode<MessageOutput> {
         let Caller::External(actor) = input.caller else {
             return Err(E_RECEIVER_AUTH);
         };
-        if input.message.value_main() != 0 || !input.message.extra().is_empty() {
+        if !input.message.extra().is_empty() {
             return Err(E_RECEIVER_ARGS);
         }
         let mut next = b.to_vec();
@@ -72,10 +73,7 @@ fn process(input: MessageInput<'_>) -> ResultCode<MessageOutput> {
                     return Err(E_RECEIVER_ARGS);
                 }
                 let a = address_at(body, 0)?;
-                if !nonzero_address(a)
-                    || a == input.destination
-                    || a.dapp_id != input.destination.dapp_id
-                {
+                if !nonzero_address(a) || a == input.destination {
                     return Err(E_RECEIVER_ARGS);
                 }
                 put_address(&mut next, 32, a);
@@ -106,8 +104,7 @@ fn process(input: MessageInput<'_>) -> ResultCode<MessageOutput> {
     let (index, kind, nonce, amount) = read_payment(body)?;
     if index != usize::from(b[98])
         || kind != usize::from(b[97])
-        || amount != msg.value_main
-        || !msg.extra.is_empty()
+        || principal_value(msg.extra) != Some(amount)
     {
         return Err(E_RECEIVER_ARGS);
     }
@@ -118,20 +115,13 @@ fn process(input: MessageInput<'_>) -> ResultCode<MessageOutput> {
     let mut next = b.to_vec();
     next[o..o + 8].copy_from_slice(&nonce.to_le_bytes());
     next[o + 8..o + 24].copy_from_slice(
-        &u128_at(b, o + 8)?
-            .checked_add(amount)
-            .ok_or(E_RECEIVER_ARGS)?
-            .to_le_bytes(),
+        &u128_at(b, o + 8)?.checked_add(amount).ok_or(E_RECEIVER_ARGS)?.to_le_bytes(),
     );
-    next[o + 24..o + 32].copy_from_slice(
-        &u64_at(b, o + 24)?
-            .checked_add(1)
-            .ok_or(E_RECEIVER_ARGS)?
-            .to_le_bytes(),
-    );
+    next[o + 24..o + 32]
+        .copy_from_slice(&u64_at(b, o + 24)?.checked_add(1).ok_or(E_RECEIVER_ARGS)?.to_le_bytes());
     let mut out = MessageOutput::success(StateUpdate::FullReplace(next));
     out.callback_result_body = body.to_vec();
     Ok(out)
 }
 #[cfg(target_arch = "wasm32")]
-avm_contract_sdk::export_message_contract!(Receiver, arena_bytes = 262_144);
+avm_contract_sdk::export_message_contract!(Receiver);

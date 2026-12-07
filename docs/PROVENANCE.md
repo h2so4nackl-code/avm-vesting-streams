@@ -1,29 +1,21 @@
-# Tool and source provenance
+# Source provenance
 
-Current validation uses the published **AVM SDK 0.2.0 / guest SDK 0.1.1** bundle.
-Vendored guest source and the unchanged release verifier come from the immutable
-SDK commit `0748f4f0767a26da8bc363bcb6b5585539d6970e`; `vendor/SHA256SUMS` checks all
-vendored bytes. The guest SDK licence is retained.
+The application was authored by `h2so4nackl-code` in
+[`avm-vesting-streams`](https://github.com/h2so4nackl-code/avm-vesting-streams/tree/e258b0e516519202bdd937445e38efddce8c4741),
+commit `e258b0e516519202bdd937445e38efddce8c4741`, and contributed to the
+SDK in [PR11](https://github.com/gosh-sh/avm-sdk/pull/11), head
+`63699ef9d05a7ca13d47867d4ad1d711c26223cf`. Its MIT license, vesting
+arithmetic, fixed-size state encoding, bigint oracle and original regression
+families are retained.
 
-The runtime source is `06e96ef71006cca020575cbf35e6b82cc82a324e`. Its exact
-release, archive hash, profile and binary hashes are in `PROVENANCE.json`,
-`evidence/runtime-build-manifest.json` and `evidence/runtime-v020.json`.
-The host builder reports 0.1.0; that is distinct from the bundle version 0.2.0.
+The in-tree adaptation uses the current ECC-only SDK, explicitly chooses test
+ECC0 principal, reads constructor data through the SDK's borrowed deploy view
+and permits native SHELL fee refunds in callbacks. Unknown currencies and
+incorrect principal, source, receipt, nonce and callback logical time remain rejected. The
+journey distinguishes package publication identity from the constructor caller.
+The SDK source is a path dependency, with no copied SDK or external Rust guest
+dependencies. Build with a tool distribution and profile matching that SDK.
 
-Rust/Cargo 1.93.0 and rust-lld are enforced by the official builder, which
-compares two clean builds per guest using the reviewed Cargo.lock. SDK 0.2.0
-rejects RUSTC_WRAPPER, so no remapping wrapper is used. Per-build compiler/lock
-provenance is recorded in `evidence/build-provenance-*.txt`.
+## Standalone port
 
-Binaryen `version_133` is pinned by archive SHA-256
-`2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489`.
-It runs twice and compares outputs. Flags and before/after hashes are in
-`evidence/optimization.json`; original compiler WASM is retained.
-
-Actual execution evidence is the complete compressed `evidence/avm-e2e.json.gz`.
-`avm-e2e-summary.json` and `VALIDATION.json` summarize fresh local accounting and
-replay; `artifacts.json` records exports and SHA-256 values. See
-[SDK 0.2.0 migration](SDK-020.md) for requirements, state reset scope and limits.
-
-Historical SDK 0.1.0 package rehearsal results are retained under
-`evidence/historical-pre020/`; they are not evidence for the current SDK.
+Imported the SDK example from upstream commit `072352bac1c682505625d60ed6b92ce6618db63c` (SDK 0.6.8). Standalone-only changes adjust Cargo paths and preserve independent runner/tool paths. Guest SDK Rust source and wallet Rust source are preserved at that exact upstream revision; their MIT notices are next to the vendored inputs. The local wallet under `fixtures/wallet` is a validation fixture. Historical 0.2.0 artifacts do not qualify this branch.

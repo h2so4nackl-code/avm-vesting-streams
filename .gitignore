@@ -6,3 +6,6 @@
 __pycache__/
 
 /evidence/avm-e2e.json
+
+/fixtures/wallet/target/
+/vendor/avm-contract-sdk/target/

@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 use avm_contract_sdk::{
-    encode_event_fields, CallbackIntent, Caller, CanonicalMessage, Contract, EventField,
-    EventIntent, EventKind, EventValue, MessageInput, MessageOutput, OutboundIntent, StateUpdate,
+    encode_event_fields, CallbackIntent, Caller, CanonicalMessage, Contract, CurrencyAmount,
+    CurrencyAmounts, EventField, EventIntent, EventKind, EventValue, MessageInput, MessageOutput,
+    OutboundIntent, StateUpdate,
 };
 use avm_stream_core::{state::*, *};
 pub struct Vesting;
@@ -14,24 +15,30 @@ impl Contract for Vesting {
     }
 }
 fn zero_value(input: &MessageInput<'_>) -> ResultCode<()> {
-    if input.message.value_main() != 0 || !input.message.extra().is_empty() {
+    if !input.message.extra().is_empty() {
         Err(E_VALUE)
     } else {
         Ok(())
     }
 }
 fn initialize(input: MessageInput<'_>) -> ResultCode<MessageOutput> {
-    let config = Config::decode(deploy_data(input.message.body())?)?;
-    if input.caller != Caller::External(config.owner) {
+    let config = Config::decode_init(deploy_data(input)?, input.destination.dapp_id)?;
+    // The owner key sits at owner_key_offset 0 and must be the deploy owner_id,
+    // which the account address commits to. The owner deploys by an external
+    // signed with that key or, inside the DApp, from the owner wallet.
+    let owner_id = input.deploy().map_err(|_| E_ARGS)?.owner_id();
+    if (input.caller != Caller::External(config.owner)
+        && input.caller != Caller::Internal(config.owner_wallet))
+        || owner_id != config.owner
+    {
         return Err(E_AUTH);
     }
     zero_value(&input)?;
     if !input.state.is_empty()
-        || input.context.block_time >= config.first_start()
         || config.streams[..usize::from(config.count)]
             .iter()
             .flat_map(|s| [s.payout, s.refund])
-            .any(|a| a == input.destination || a.dapp_id != input.destination.dapp_id)
+            .any(|a| a == input.destination)
     {
         return Err(E_ARGS);
     }
@@ -46,24 +53,28 @@ fn initialize(input: MessageInput<'_>) -> ResultCode<MessageOutput> {
 }
 fn process(input: MessageInput<'_>) -> ResultCode<MessageOutput> {
     let mut s = State::decode(input.state)?;
-    s.last_time = s.last_time.max(input.context.block_time);
+    s.last_time = s.last_time.max(input.context.block_time.saturating_sub(s.origin_time));
     if input.message.is_callback() {
         return callback(input, s);
     }
-    let Caller::External(actor) = input.caller else {
-        return Err(E_AUTH);
-    };
+    // The owner acts by an external signed with the owner key or from its wallet;
+    // a beneficiary acts from its wallet. Value only arrives on internal messages.
+    let owner = input.caller == Caller::External(s.config.owner)
+        || input.caller == Caller::Internal(s.config.owner_wallet);
     let method = input.message.method_id();
     let body = input.message.body();
+    // A contract reaches the callback handler only by a native callback.
+    if method == ids::CALLBACK && matches!(input.caller, Caller::Internal(_)) {
+        return Err(E_AUTH);
+    }
     if method == ids::TOPUP {
         no_body(body)?;
-        if input.message.value_main() != 0
-            || input.message.extra().is_empty()
+        if input.message.extra().is_empty()
             || input
                 .message
                 .extra()
                 .iter()
-                .any(|c| c.currency_id != 2 || c.amount == 0)
+                .any(|c| c.currency_id != SHELL_CURRENCY_ID || c.amount == 0)
         {
             return Err(E_VALUE);
         }
@@ -71,17 +82,17 @@ fn process(input: MessageInput<'_>) -> ResultCode<MessageOutput> {
     }
     if method == ids::FUND {
         no_body(body)?;
-        if actor != s.config.owner {
+        if !owner {
             return Err(E_AUTH);
         }
-        if s.funded || s.last_time >= s.config.first_start() {
+        if s.funded {
             return Err(E_PHASE);
         }
         let total = s.config.total()?;
-        if input.message.value_main() != total || !input.message.extra().is_empty() {
+        if principal_value(input.message.extra()) != Some(total) {
             return Err(E_VALUE);
         }
-        if input.balance_main < total {
+        if principal_balance(input.extra) < total {
             return Err(E_BALANCE);
         }
         s.funded = true;
@@ -101,35 +112,28 @@ fn process(input: MessageInput<'_>) -> ResultCode<MessageOutput> {
         return Err(E_PHASE);
     }
     if method == ids::CANCEL {
-        if actor != s.config.owner {
+        if !owner {
             return Err(E_AUTH);
         }
         if !cfg.revocable {
             return Err(E_IRREVOCABLE);
         }
-        if s.progress[i].cancelled || s.last_time >= cfg.end {
+        if s.progress[i].cancelled {
             return Err(E_PHASE);
         }
         let cap = cfg.earned(s.last_time)?;
         s.progress[i].cancelled = true;
         s.progress[i].cutoff = s.last_time;
         s.progress[i].cap = cap;
-        return finish(
-            s,
-            ids::EVENT_CANCELLED,
-            "stream.cancelled",
-            i as u8,
-            255,
-            cap,
-        );
+        return finish(s, ids::EVENT_CANCELLED, "stream.cancelled", i as u8, 255, cap);
     }
     let (kind, destination) = if method == ids::CLAIM {
-        if actor != cfg.key {
+        if input.caller != Caller::Internal(cfg.wallet) {
             return Err(E_AUTH);
         }
         (0, cfg.payout)
     } else if method == ids::REFUND {
-        if actor != s.config.owner {
+        if !owner {
             return Err(E_AUTH);
         }
         (1, cfg.refund)
@@ -143,11 +147,11 @@ fn process(input: MessageInput<'_>) -> ResultCode<MessageOutput> {
     if amount == 0 {
         return Err(E_EMPTY);
     }
-    if input.balance_main < s.held()?
+    if principal_balance(input.extra) < s.held()?
         || !input
             .extra
             .iter()
-            .any(|c| c.currency_id == 2 && c.amount >= s.config.fuel)
+            .any(|c| c.currency_id == SHELL_CURRENCY_ID && c.amount >= s.config.fuel)
     {
         return Err(E_BALANCE);
     }
@@ -158,27 +162,17 @@ fn process(input: MessageInput<'_>) -> ResultCode<MessageOutput> {
     lane.nonce = nonce;
     lane.after_lt = input.context.block_lt.max(lane.last_lt);
     let fuel = s.config.fuel;
-    let mut out = finish(
-        s,
-        ids::EVENT_PENDING,
-        "stream.pending",
-        i as u8,
-        kind as u8,
-        amount,
-    )?;
+    let mut out = finish(s, ids::EVENT_PENDING, "stream.pending", i as u8, kind as u8, amount)?;
     out.outbound_intents.push(OutboundIntent {
         input_index: 0,
         destination,
-        value_main: amount,
         fuel_fee_shells: fuel,
-        extra: vec![],
+        extra: vec![CurrencyAmount { currency_id: PRINCIPAL_CURRENCY_ID, amount }],
         method_id: ids::RECEIVE,
         body: payment_body(i as u8, kind as u8, nonce, amount),
     });
-    out.callback_intents.push(CallbackIntent {
-        outbound_index: 0,
-        handler_method_id: ids::CALLBACK,
-    });
+    out.callback_intents
+        .push(CallbackIntent { outbound_index: 0, handler_method_id: ids::CALLBACK });
     Ok(out)
 }
 fn callback(input: MessageInput<'_>, mut s: State) -> ResultCode<MessageOutput> {
@@ -186,11 +180,7 @@ fn callback(input: MessageInput<'_>, mut s: State) -> ResultCode<MessageOutput> 
     else {
         return Err(E_CALLBACK);
     };
-    if msg.method_id != ids::CALLBACK
-        || !msg.is_callback()
-        || msg.has_callback_request()
-        || !msg.extra.is_empty()
-    {
+    if msg.method_id != ids::CALLBACK || !msg.is_callback() || msg.has_callback_request() {
         return Err(E_CALLBACK);
     }
     let header = msg.callback.ok_or(E_CALLBACK)?;
@@ -219,7 +209,7 @@ fn callback(input: MessageInput<'_>, mut s: State) -> ResultCode<MessageOutput> 
         return Err(E_CALLBACK);
     }
     if header.status_code == 0 {
-        if msg.value_main != 0
+        if !callback_value(msg.extra, None)
             || read_payment(msg.body).map_err(|_| E_CALLBACK)?
                 != (i, kind, lane.nonce, lane.pending)
         {
@@ -231,20 +221,31 @@ fn callback(input: MessageInput<'_>, mut s: State) -> ResultCode<MessageOutput> 
         } else {
             p.refunded = p.refunded.checked_add(lane.pending).ok_or(E_OVERFLOW)?
         }
-    } else if msg.value_main != lane.pending || !msg.body.is_empty() {
+    } else if !callback_value(msg.extra, Some(lane.pending)) || !msg.body.is_empty() {
         return Err(E_CALLBACK);
     }
-    s.progress[i].lanes[kind] = Lane {
-        last_lt: msg.created_lt,
-        last_hash: header.cause_msg_hash,
-        ..Lane::default()
-    };
+    s.progress[i].lanes[kind] =
+        Lane { last_lt: msg.created_lt, last_hash: header.cause_msg_hash, ..Lane::default() };
     let (id, name) = if header.status_code == 0 {
         (ids::EVENT_SETTLED, "stream.settled")
     } else {
         (ids::EVENT_FAILED, "stream.failed")
     };
     finish(s, id, name, i as u8, kind as u8, lane.pending)
+}
+
+// Native callbacks may return unused FUEL as SHELL, separately from principal.
+// Canonical decoding has already established sorted, unique ECC ids.
+fn callback_value(extra: CurrencyAmounts<'_>, principal: Option<u128>) -> bool {
+    let mut has_principal = principal.is_none();
+    for currency in extra {
+        match currency.currency_id {
+            PRINCIPAL_CURRENCY_ID if principal == Some(currency.amount) => has_principal = true,
+            SHELL_CURRENCY_ID if currency.amount > 0 => {}
+            _ => return false,
+        }
+    }
+    has_principal
 }
 fn finish(
     s: State,
@@ -257,42 +258,15 @@ fn finish(
     s.validate()?;
     let (claimed, refunded, pending) = s.totals()?;
     let fields = vec![
-        EventField {
-            name: "amount".into(),
-            value: EventValue::U128(amount),
-        },
-        EventField {
-            name: "claimed".into(),
-            value: EventValue::U128(claimed),
-        },
-        EventField {
-            name: "held".into(),
-            value: EventValue::U128(s.held()?),
-        },
-        EventField {
-            name: "index".into(),
-            value: EventValue::U64(u64::from(index)),
-        },
-        EventField {
-            name: "kind".into(),
-            value: EventValue::U64(u64::from(kind)),
-        },
-        EventField {
-            name: "nonce".into(),
-            value: EventValue::U64(s.nonce),
-        },
-        EventField {
-            name: "pending".into(),
-            value: EventValue::U128(pending),
-        },
-        EventField {
-            name: "refunded".into(),
-            value: EventValue::U128(refunded),
-        },
-        EventField {
-            name: "time".into(),
-            value: EventValue::U64(u64::from(s.last_time)),
-        },
+        EventField { name: "amount".into(), value: EventValue::U128(amount) },
+        EventField { name: "claimed".into(), value: EventValue::U128(claimed) },
+        EventField { name: "held".into(), value: EventValue::U128(s.held()?) },
+        EventField { name: "index".into(), value: EventValue::U64(u64::from(index)) },
+        EventField { name: "kind".into(), value: EventValue::U64(u64::from(kind)) },
+        EventField { name: "nonce".into(), value: EventValue::U64(s.nonce) },
+        EventField { name: "pending".into(), value: EventValue::U128(pending) },
+        EventField { name: "refunded".into(), value: EventValue::U128(refunded) },
+        EventField { name: "time".into(), value: EventValue::U64(u64::from(s.last_time)) },
     ];
     let mut out = MessageOutput::success(StateUpdate::FullReplace(s.encode()));
     out.event_intents.push(EventIntent {
@@ -306,4 +280,4 @@ fn finish(
     Ok(out)
 }
 #[cfg(target_arch = "wasm32")]
-avm_contract_sdk::export_message_contract!(Vesting, arena_bytes = 262_144);
+avm_contract_sdk::export_message_contract!(Vesting);
